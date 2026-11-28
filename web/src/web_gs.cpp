@@ -158,11 +158,17 @@ WebGs::WebGs(const maburgs::Config& cfg, Mode mode, uint8_t start_ch, int width,
         cfg.link.key,
         [this](std::vector<uint8_t> frame) {
           maburgs::SlotFrame sf{std::move(frame), 0, 0, false};
-          if (!slot_->offer(sf, now_us_ / 1000, false)) send_(sf);
+          if (!slot_->offer(sf, now_us_ / 1000, false) && !cal_radio_silent_) send_(sf);
         },
         [this](const uint8_t* b, size_t n) {
           mav_in_.push(b, n);
+          if (io_.on_mav_inbound) io_.on_mav_inbound(b, n, mav_rx_ms_);
           params_->on_packet(b, n, now_us_ / 1000);
+        },
+        [this](std::vector<uint8_t> frame) {
+          maburgs::SlotFrame sf{std::move(frame), 0, 0, false};
+          sf.offered_ms = now_us_ / 1000;
+          send_(sf);
         });
     // ParamClient (gs/src/param_client.h): sends by pushing onto the same
     // tunnel's outbound queue, so its PARAM_EXT_* traffic is tagged and
@@ -211,6 +217,7 @@ WebGs::WebGs(const maburgs::Config& cfg, Mode mode, uint8_t start_ch, int width,
   });
   agg_.set_rc_sink([this](uint8_t, const std::vector<uint8_t>& f, uint64_t us) {
     if (mav_ && maburgs::is_mav_frame(mabur::rc::frame_type(f.data(), f.size()))) {
+      mav_rx_ms_ = us / 1000;
       mav_->on_rc_frame(f.data(), f.size());
       return;
     }
@@ -319,6 +326,7 @@ void WebGs::step_follow_(double now_ms) {
 void WebGs::on_rx(const mabur::node::RxBody& m) {
   if (m.mono_us > now_us_) now_us_ = m.mono_us;
   ++bodies_;
+  if (io_.on_raw_rx && io_.on_raw_rx(m)) return;
   rx_ch_cur_ = m.rx_channel;
   // Before the aggregator routes it (the rc sink runs inside on_rx_body):
   // a sweep hearing the GS on the member locks before the RCF is read.
@@ -382,7 +390,7 @@ void WebGs::poll_nack_(uint64_t now_ms) {
     ctx.seq32 = n->counter;
     maburgs::SlotFrame sf{mabur::rc::pack_nack(*n, key_, ctx), 0, 0, false};
     sf.offered_ms = now_ms;
-    if (send_(sf)) ++nack_sent_;
+    if (!cal_radio_silent_ && send_(sf)) ++nack_sent_;
   }
 }
 
@@ -452,7 +460,7 @@ void WebGs::tick(uint64_t now_us) {
     cin.now_ms = now_ms;
     cin.in_session = vrx_->link_state() == maburgs::VrxState::SESSION;
     cin.version_mismatch = vrx_->version_mismatch();   // found: the search stops
-    cin.cal_running = false;
+    cin.cal_running = cal_running_;
     cin.tx_card = 0;
     cin.agg = &agg_;
     chan_->tick(cin);
@@ -519,14 +527,14 @@ void WebGs::tick(uint64_t now_us) {
       for (size_t k = 0; k < targets.size(); ++k) {
         maburgs::SlotFrame sf{k + 1 == targets.size() ? std::move(out->frame) : out->frame,
                               vrx_->rcf_seq(), targets[k], !out->is_disc};
-        if (!slot_->offer(sf, now_ms_u, false) && send_(sf)) {
+        if (!slot_->offer(sf, now_ms_u, false) && !cal_radio_silent_ && send_(sf)) {
           sent_copy = sf.frame;
           sent = &sent_copy;
         }
       }
     }
     for (const auto& f : slot_->take_due(now_ms_u)) {
-      if (!send_(f)) continue;
+      if (cal_radio_silent_ || !send_(f)) continue;
       sent_copy = f.frame;
       sent = &sent_copy;
     }

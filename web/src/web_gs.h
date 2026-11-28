@@ -217,6 +217,11 @@ struct Io {
   // Gs with a roster: the remembered channel changed (ChannelCore's store);
   // the glue prints `CHANNEL <n>`, the page stores it and passes it back as --ch.
   std::function<void(uint8_t ch)> on_channel_store;
+  // Optional raw-RX pre-filter (called before Aggregator/ChannelCore/SpotterFollow);
+  // returning true consumes the frame so normal video/RC paths skip it.
+  std::function<bool(const mabur::node::RxBody&)> on_raw_rx;
+  // Optional hook for inbound MAVLink packets delivered by MavTunnel.
+  std::function<void(const uint8_t* bytes, size_t n, uint64_t rx_ms)> on_mav_inbound;
 };
 
 struct Opts {
@@ -282,12 +287,22 @@ class WebGs {
   // Starts a new list round without clearing rows already held. No-op in
   // Spotter, or while unlinked.
   void param_refresh();
+  // Calibration control hooks (used by native Quest runner without pulling
+  // cal_session into WASM builds).
+  void set_cal_state(bool running, bool radio_silent) {
+    cal_running_ = running;
+    cal_radio_silent_ = radio_silent;
+  }
+  void mav_push_cal(const std::vector<uint8_t>& packet, const mabur::rc::TagCtx& run_ctx) {
+    if (mav_) mav_->push_cal(packet, run_ctx);
+  }
   Mode mode() const { return mode_; }
   // Test seams.
   const maburgs::VrxController* vrx() const { return vrx_.get(); }  // nullptr in Spotter
   maburgs::VrxController* vrx() { return vrx_.get(); }              // tests: on_video / test_set_move_edge
   const maburgs::MavTunnel* mav() const { return mav_.get(); }      // nullptr in Spotter
   const maburgs::ChannelCore* channel_core() const { return chan_.get(); }   // nullptr without a core
+  maburgs::ChannelCore* channel_core() { return chan_.get(); }
   const maburgs::LinkHealthAssembler& health() const { return lha_; }
   uint64_t sends() const { return sends_; }
   // Video-tail resets so far (session edges in Gs, drone restarts in Spotter).
@@ -319,6 +334,9 @@ class WebGs {
   // to drain one at a time via mav_take_inbound.
   std::unique_ptr<maburgs::MavTunnel> mav_;
   MavRing mav_in_;
+  uint64_t mav_rx_ms_ = 0;
+  bool cal_running_ = false;
+  bool cal_radio_silent_ = false;
   // ParamClient (gs/src/param_client.h): Gs only, listing the drone's
   // config rows over the same tunnel's outbound queue. Re-listed whenever
   // the session links up, drops, or its vtx_nonce changes while still
