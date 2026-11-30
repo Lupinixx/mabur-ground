@@ -284,21 +284,21 @@
 <style>
   .cal-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .cal-banner {
-    display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
-    border-radius: var(--radius-md); font-size: 12px; line-height: 1.35;
+    display: flex; align-items: flex-start; gap: 7px; padding: 6px 8px;
+    border-radius: var(--radius-md); font-size: 12px; line-height: 1.3;
     background: var(--color-surface); border: 1px solid var(--color-divider);
   }
   .cal-banner.ok { color: var(--color-accent-300); }
   .cal-banner.live { color: var(--color-accent-100); border-color: var(--color-accent); }
   .cal-banner.warn { color: var(--color-status-caution); }
   .cal-banner.silent { color: var(--color-status-caution); background: color-mix(in srgb, var(--color-surface) 85%, #442a00); }
-  .cal-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .cal-chip { min-height: 40px; padding: 6px 12px; font-size: 12px; }
+  .cal-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .cal-chip { min-height: 32px; padding: 4px 10px; font-size: 12px; }
   .cal-chip.on {
     background: var(--color-accent-800); border-color: var(--color-accent); color: var(--color-accent-100);
   }
   .cal-actions { display: flex; gap: 8px; }
-  .cal-btn { width: 100%; min-height: 46px; font-size: 14px; }
+  .cal-btn { width: 100%; min-height: 38px; font-size: 13px; }
   .cal-abort { border-color: var(--color-status-caution); color: var(--color-status-caution); }
   .cal-prog-box {
     display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
@@ -309,7 +309,7 @@
   .cal-bar { width: 100%; height: 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
   .cal-bar-fill { height: 100%; background: var(--color-accent); transition: width 150ms linear; }
   .cal-warn-line { font-size: 11px; color: var(--color-status-caution); }
-  .cal-copy { min-height: 36px; padding: 6px 12px; font-size: 12px; }
+  .cal-copy { min-height: 30px; padding: 4px 10px; font-size: 12px; }
   .cal-width-block { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--color-divider); }
   .cal-width-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .cal-width-title { font-weight: 700; font-size: 13px; }

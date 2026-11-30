@@ -89,7 +89,7 @@
       questCtl.setLinkStatsFloating(false);
     }
   }
-  let cal = $state(defaultCalState());
+  let calState = $state(defaultCalState());
   let calCopyMsg = $state('');
   let calCopyTimer = null;
   let questVideo = { page: null, seg: { w1: {}, w60: {} }, videoSize: null, colour: null,
@@ -248,7 +248,7 @@
       refresh();
     },
     onParams: (p) => { ui.params = p; ui.paramsAt = Date.now(); },
-    onCalState: (c) => { cal = { ...defaultCalState(), ...c }; },
+    onCalState: (c) => { calState = { ...defaultCalState(), ...c }; },
     onChannel: (n) => saveRememberedChannel(localStorageSafe(), n),
     onRecClosed: (n, b, e) => onRecClosed(n, b, e),
     onQuestState: (q) => {
@@ -574,7 +574,7 @@
   }
 
   async function copyCalReport() {
-    const text = formatCalReport(cal);
+    const text = formatCalReport(calState);
     if (questMode && questCtl.native) {
       questCtl.copyText(text);
       calCopyMsg = 'copied';
@@ -650,7 +650,6 @@
     v={view} {spark} {groups} onCopy={copyStats} {copyMsg}
     {quest}
     onFpvGoggles={(on) => questCtl.setFpvGoggles(on)}
-    onRecenter={() => questCtl.recenterWindows()}
     onScreenWidth={(m) => questCtl.setScreenWidth(m)}
     onGogglesFov={(d) => questCtl.setGogglesFov(d)}
     onGogglesSettingsVisible={(v) => questCtl.setGogglesSettingsVisible(v)}
@@ -659,7 +658,7 @@
     linkStatsMode={quest.linkStatsFloating ? 'window' : (quest.linkStatsOnFpv !== false ? 'fpv' : 'off')}
     onLinkStatsMode={setLinkStatsMode}
     onRequestUsb={() => questCtl.requestUsbPermission()}
-    calActive={!!cal?.active}
+    calActive={!!calState?.active}
   >
     {#snippet config()}
       <ConfigPanel cfg={ui.cfg} onChange={onCfgChange} locked={live || busy} spotter={ui.mode === 'spotter'}
@@ -671,7 +670,7 @@
         onSet={(id, text) => questCtl.paramSet(id, text)} />
     {/snippet}
     {#snippet cal()}
-      <CalPanel cal={cal}
+      <CalPanel cal={calState}
         onStart={(tokens) => questCtl.calStart(tokens)}
         onAbort={() => questCtl.calAbort()}
         onCopy={copyCalReport}

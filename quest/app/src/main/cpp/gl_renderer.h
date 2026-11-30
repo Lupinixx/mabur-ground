@@ -103,6 +103,12 @@ class GlRenderer {
     float x, y, z;
     float u, v;
   };
+  struct NdcRect {
+    float x0 = 0.f;  // left
+    float y0 = 0.f;  // bottom
+    float x1 = 0.f;  // right
+    float y1 = 0.f;  // top
+  };
 
   GLuint compileShader(GLenum type, const char* src);
   GLuint linkProgram(const char* vs, const char* fs);
@@ -230,12 +236,13 @@ class GlRenderer {
   uint64_t lastBurnSecShown_ = UINT64_MAX;
 
   void drawVideoAndOsd(int width, int height);
-  void drawOsdGridLocked(float sx, float sy);
+  void drawOsdGridLocked(float sx, float sy, const NdcRect* occluders = nullptr,
+                         int occluderCount = 0);
   void syncGsHudLocked(maburplay::DirtyRect& outBarRect, maburplay::DirtyRect& outRecRect,
                        bool& outRecVisible);
   void drawGsHudSubRect(float x0, float y0, float x1, float y1, float u0, float v0, float u1,
                         float v1);
-  void drawGsHudOverlay();
+  bool prepareGsHudOverlay(NdcRect outOccluders[2], int& outCount, bool trackOsdRenderState);
 };
 
 }  // namespace maburquest

@@ -18,7 +18,6 @@
     questRecOn = false, questRecStarting = false, questRecLabel = 'Passthrough record', questRecError = null, onQuestRec = () => {},
     v, spark, groups, onCopy = () => {}, copyMsg = '',
     quest = {},
-    onRecenter = () => {},
     onScreenWidth = () => {},
     onHandTracking = () => {},
     onDisableHandsWhenArmed = () => {},
@@ -65,89 +64,85 @@
 <div class="qroot mono" bind:this={rootEl} onpointerdowncapture={onPanelPointerDown}>
   <header class="qhdr rule-h">
     <div class="qbrand">
-      <img class="qlogo" src="./maburxr-icon.png" width="24" height="24" alt="" />
-      <span class="nav-brand" style="margin:0">MaburXR</span>
-      <span class="tag {tag.on ? 'tag-accent' : 'tag-neutral'}" style="gap:6px">
+      <img class="qlogo" src="./maburxr-icon.png" width="20" height="20" alt="" />
+      <span class="nav-brand" style="margin:0;font-size:14px">MaburXR</span>
+      <span class="tag {tag.on ? 'tag-accent' : 'tag-neutral'}" style="gap:5px;padding:2px 7px;font-size:11px">
         <span class="dot" class:on={tag.on}></span>{tag.label}
       </span>
-      <span class="tag tag-neutral num">CH {chLine}</span>
-    </div>
-
-    <div class="qmode-row">
-      <button type="button" class="btn btn-secondary qrecenter" title="Place screens in front of you" onclick={onRecenter}>
-        <Icon name="corners-out" size="16px" />Recenter screens
-      </button>
+      <span class="tag tag-neutral num" style="padding:2px 7px;font-size:11px">CH {chLine}</span>
     </div>
 
     {#if quest.droneArmed && quest.disableHandsWhenArmed !== false}
       <div class="qgoggles-note">
-        <Icon name="info" size="14px" />
+        <Icon name="info" size="13px" />
         <span>Drone armed · Hand tracking paused (controllers active).</span>
       </div>
     {:else if quest.handTrackingEnabled === false}
       <div class="qgoggles-note">
-        <Icon name="info" size="14px" />
+        <Icon name="info" size="13px" />
         <span>Hand tracking off (controllers active).</span>
       </div>
     {/if}
   </header>
 
   <section class="qconn rule-h">
-    <div class="qactions">
+    <div class="qaction-bar">
       {#if live}
         <button class="btn btn-secondary qbig" type="button" onclick={onDisconnect}>
-          <Icon name="plugs" size="18px" />Disconnect
+          <Icon name="plugs" size="16px" />Disconnect
         </button>
       {:else}
         <button class="btn btn-primary qbig" type="button" onclick={onConnect} disabled={busy || !!blocker}>
-          <Icon name="plugs-connected" size="18px" />
+          <Icon name="plugs-connected" size="16px" />
           {busy ? (stopping ? 'Disconnecting…' : 'Connecting…') : (mode === 'spotter' ? 'Connect as spotter' : 'Connect')}
         </button>
       {/if}
-    </div>
 
-    <div class="qrec-row">
       <button class="btn qrec-btn num {rec ? 'qrec-active' : 'btn-secondary'}" type="button"
         onclick={onRec} disabled={recDisabled} title={recTitle}>
-        <RecDot on={rec} size={11} /><span>{recLabel}</span>
+        <RecDot on={rec} size={10} /><span>{recLabel}</span>
       </button>
 
       <button class="btn qrec-btn num {questRecOn ? 'qrec-active' : 'btn-secondary'}" type="button"
         onclick={onQuestRec} disabled={questRecStarting}
         title="Record what the Quest goggles display (MediaProjection)">
-        <RecDot on={questRecOn} size={11} /><span>{questRecLabel}</span>
+        <RecDot on={questRecOn} size={10} /><span>{questRecLabel}</span>
       </button>
     </div>
 
     {#if recErr}<div class="qmsg err">{recErr}</div>{/if}
     {#if questRecError}<div class="qmsg err">{questRecError}</div>{/if}
 
-    {#if !live}
+    {#if !live && !busy}
       <div class="qpre">
         <div class="seg" style="width:100%">
           <label class="seg-opt qseg"><input type="radio" name="q-mode" checked={mode === 'gs'} disabled={busy}
-            onchange={() => onMode('gs')}><Icon name="broadcast" />Ground station</label>
+            onchange={() => onMode('gs')}><Icon name="broadcast" size="14px" />Ground station</label>
           <label class="seg-opt qseg"><input type="radio" name="q-mode" checked={mode === 'spotter'} disabled={busy}
-            onchange={() => onMode('spotter')}><Icon name="binoculars" />Spotter</label>
+            onchange={() => onMode('spotter')}><Icon name="binoculars" size="14px" />Spotter</label>
         </div>
 
-        <div class="seg" style="width:100%">
-          <label class="seg-opt qseg"><input type="radio" name="q-radio" checked={radio === 'usb'} disabled={busy}
-            onchange={() => onRadio('usb')}><Icon name="plugs" />USB-C dongle</label>
-          <label class="seg-opt qseg"><input type="radio" name="q-radio" checked={radio === 'relay'} disabled={busy}
-            onchange={() => onRadio('relay')}><Icon name="broadcast" />CPE relay</label>
-        </div>
-
-        {#if radio === 'usb'}
-          <div class="qusb">
-            <span class="dim4" style="font-size:12px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-              {quest.usbAttached ? `USB ready: ${quest.usbName || 'Realtek 88xx'}` : 'No supported USB-C Wi-Fi dongle attached'}
-            </span>
-            {#if !quest.usbAttached}
-              <button type="button" class="btn btn-ghost" style="font-size:12px" onclick={onRequestUsb}>Scan USB</button>
-            {/if}
+        <div class="qpre-radio-row">
+          <div class="seg" style="flex:1;min-width:0">
+            <label class="seg-opt qseg"><input type="radio" name="q-radio" checked={radio === 'usb'} disabled={busy}
+              onchange={() => onRadio('usb')}><Icon name="plugs" size="14px" />USB-C</label>
+            <label class="seg-opt qseg"><input type="radio" name="q-radio" checked={radio === 'relay'} disabled={busy}
+              onchange={() => onRadio('relay')}><Icon name="broadcast" size="14px" />CPE relay</label>
           </div>
-        {:else if showAddr}
+
+          {#if radio === 'usb'}
+            <div class="qusb">
+              <span class="dim4" style="font-size:11px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                {quest.usbAttached ? (quest.usbName || 'Realtek 88xx') : 'No USB dongle'}
+              </span>
+              {#if !quest.usbAttached}
+                <button type="button" class="btn btn-ghost qscan-btn" onclick={onRequestUsb}>Scan USB</button>
+              {/if}
+            </div>
+          {/if}
+        </div>
+
+        {#if radio === 'relay' && showAddr}
           <input class="input" type="text" value={relayAddr} disabled={busy} spellcheck="false"
             aria-label="CPE relay address" placeholder="10.83.11.1:8310"
             oninput={(e) => onRelayAddr(e.currentTarget.value)} />
@@ -157,6 +152,10 @@
         {:else if notice}<div class="qmsg">{notice}</div>{/if}
         {#if blocker}<div class="qmsg warn">{blocker}</div>{/if}
       </div>
+    {:else if error}
+      <div class="qmsg err">{error}</div>
+    {:else if notice}
+      <div class="qmsg">{notice}</div>
     {/if}
   </section>
 
@@ -305,61 +304,65 @@
     color: var(--color-text); font-size: 14px;
     user-select: none; -webkit-user-select: none;
   }
-  .qhdr { padding: 14px 16px 12px; display: flex; flex-direction: column; gap: 10px; flex: none; }
-  .qbrand { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .qlogo { width: 24px; height: 24px; border-radius: 6px; flex: none; display: block; }
+  .qhdr { padding: 8px 12px 7px; display: flex; flex-direction: column; gap: 5px; flex: none; }
+  .qbrand { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .qlogo { width: 20px; height: 20px; border-radius: 5px; flex: none; display: block; }
   .dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--color-neutral-400); }
   .dot.on { background: var(--color-accent-300); border-color: var(--color-accent-300); }
-  .qmode-row { display: flex; gap: 8px; align-items: stretch; }
-  .qrecenter { flex: 1; min-height: 44px; padding: 8px 12px; font-size: 13px; }
   .qgoggles-note {
-    display: flex; align-items: flex-start; gap: 7px; font-size: 11px;
-    color: var(--color-accent-300); line-height: 1.35;
+    display: flex; align-items: flex-start; gap: 6px; font-size: 11px;
+    color: var(--color-accent-300); line-height: 1.3;
   }
-  .qconn { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; flex: none; }
-  .qactions { display: flex; gap: 8px; }
-  .qbig { flex: 1; min-height: 44px; font-size: 14px; }
-  .qrec-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .qrec-btn { min-height: 44px; gap: 8px; font-size: 13px; }
+  .qconn { padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; flex: none; }
+  .qaction-bar { display: flex; gap: 6px; align-items: stretch; }
+  .qbig { flex: 1; min-width: 0; min-height: 36px; padding: 4px 10px; font-size: 12px; white-space: nowrap; }
+  .qrec-btn { flex: 0 0 auto; min-height: 36px; gap: 6px; padding: 4px 10px; font-size: 12px; white-space: nowrap; }
   .qrec-active {
     background: var(--color-accent-900);
     border-color: var(--color-accent);
     color: var(--color-accent-100);
   }
-  .qpre { display: flex; flex-direction: column; gap: 8px; }
-  .qseg { min-height: 40px; padding: 7px 8px; font-size: 13px; }
+  .qpre { display: flex; flex-direction: column; gap: 6px; }
+  .qpre-radio-row { display: flex; gap: 6px; align-items: stretch; }
+  .qpre .qseg { min-height: 32px; padding: 4px 8px; font-size: 12px; }
   .qusb {
-    display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+    flex: 1.15; min-width: 0;
+    display: flex; align-items: center; gap: 6px; padding: 3px 8px;
     border-radius: var(--radius-md); background: var(--color-surface);
     border: 1px solid var(--color-divider);
   }
-  .qmsg { font-size: 12px; color: var(--color-neutral-300); padding: 6px 10px; border-radius: var(--radius-md); background: var(--color-surface); }
+  .qscan-btn { min-height: 26px !important; padding: 2px 7px; font-size: 11px; flex: none; }
+  .qmsg { font-size: 11px; color: var(--color-neutral-300); padding: 5px 8px; border-radius: var(--radius-md); background: var(--color-surface); line-height: 1.3; }
   .qmsg.err { color: var(--color-accent-100); background: var(--color-accent-900); }
   .qmsg.warn { color: var(--color-status-caution); }
-  .qtabs-wrap { padding: 10px 16px 6px; flex: none; }
+  .qtabs-wrap { padding: 6px 12px 4px; flex: none; }
   .qtabs { width: 100%; }
-  .qtabs .qseg { padding: 7px 4px; gap: 4px; font-size: 12px; }
-  .qbody { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 8px 16px 24px; touch-action: pan-y; }
-  .qstack { display: flex; flex-direction: column; gap: 12px; }
-  .qrange-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 6px; }
-  .qstepper { display: flex; align-items: center; gap: 8px; }
-  .qstepper input[type="range"] { flex: 1; accent-color: var(--color-accent); height: 28px; }
-  .qstep-btn { width: 42px; height: 40px; padding: 0; font-size: 18px; flex: none; }
+  .qtabs .qseg { min-height: 34px; padding: 4px 4px; gap: 4px; font-size: 12px; }
+  .qbody { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 6px 12px 16px; touch-action: pan-y; }
+  .qstack { display: flex; flex-direction: column; gap: 8px; }
+  .qrange-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 4px; }
+  .qstepper { display: flex; align-items: center; gap: 6px; }
+  .qstepper input[type="range"] { flex: 1; accent-color: var(--color-accent); height: 24px; }
+  .qstep-btn { width: 36px; height: 34px; padding: 0; font-size: 16px; flex: none; }
   .qsheet-backdrop {
     position: absolute; inset: 0; z-index: 20; display: flex; align-items: flex-end; justify-content: center;
-    padding: 16px; background: rgba(0, 0, 0, 0.6);
+    padding: 12px; background: rgba(0, 0, 0, 0.6);
   }
   .qsheet {
-    width: 100%; max-height: 72%; display: flex; flex-direction: column; gap: 10px;
-    padding: 14px; background: var(--color-surface);
+    width: 100%; max-height: 72%; display: flex; flex-direction: column; gap: 8px;
+    padding: 12px; background: var(--color-surface);
   }
   .qsheet-hdr { display: flex; align-items: center; justify-content: space-between; }
-  .qsheet-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; padding-right: 4px; touch-action: pan-y; }
+  .qsheet-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; padding-right: 4px; touch-action: pan-y; }
   .qsheet-opt {
-    min-height: 44px; justify-content: space-between; text-align: left; padding: 10px 12px; font-size: 13px;
+    min-height: 38px; justify-content: space-between; text-align: left; padding: 8px 10px; font-size: 12px;
   }
   .qroot :global(.btn), .qroot :global(.chip), .qroot :global(.seg-opt), .qroot :global(.input) {
-    min-height: 40px;
+    min-height: 34px;
   }
-  .qroot :global(.input.sm) { min-height: 36px; }
+  .qroot :global(.input.sm) { min-height: 30px; }
+  .qroot :global(.cardg) { padding: 10px 12px; gap: 8px; }
+  .qroot :global(.group) { padding: 8px 0; gap: 6px; }
+  .qroot :global(.field) { gap: 4px; }
+  .qroot :global(.hint) { font-size: 11px; margin-top: 3px; line-height: 1.3; }
 </style>

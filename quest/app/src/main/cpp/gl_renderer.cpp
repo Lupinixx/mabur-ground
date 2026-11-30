@@ -697,17 +697,17 @@ void GlRenderer::drawVideoAndOsd(int width, int height) {
     glDisableVertexAttribArray(1);
   }
 
+  // Prepare SBC Link Stats HUD + REC overlay first so any overlapping MSP OSD cells can be hidden.
+  NdcRect occluders[2]{};
+  int occluderCount = 0;
+  const bool drawGsHud = prepareGsHudOverlay(occluders, occluderCount, false);
+
   // MSP DisplayPort OSD overlay over the fitted picture rectangle.
-  drawOsdGridLocked(sx, sy);
+  drawOsdGridLocked(sx, sy, occluders, occluderCount);
 
   // SBC two-row Link Stats HUD + top-right REC indicator (composited onto FPV feed & Burn-in DVR).
-  bool onFpv = false;
-  {
-    std::lock_guard<std::mutex> lk(gsHudMu_);
-    onFpv = linkStatsOnFpv_;
-  }
-  if (onFpv) {
-    drawGsHudOverlay();
+  if (drawGsHud) {
+    drawGsHudSubRect(-1.f, -1.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f);
   }
 }
 
@@ -833,23 +833,16 @@ bool GlRenderer::renderOsdOnly(GLuint targetTex, int width, int height) {
   glViewport(0, 0, width, height);
   glClearColor(0.f, 0.f, 0.f, 0.f);
   glClear(GL_COLOR_BUFFER_BIT);
-  drawOsdGridLocked(1.0f, 1.0f);
-  bool onFpv = false;
-  {
-    std::lock_guard<std::mutex> lk(gsHudMu_);
-    onFpv = linkStatsOnFpv_;
-    lastLinkStatsOnFpv_ = onFpv;
-  }
-  if (onFpv) {
-    drawGsHudOverlay();
-  }
-  {
-    std::lock_guard<std::mutex> lk(gsHudMu_);
-    gsHudOsdRenderedVersion_ = gsHudVersion_;
+  NdcRect occluders[2]{};
+  int occluderCount = 0;
+  const bool drawGsHud = prepareGsHudOverlay(occluders, occluderCount, true);
+  drawOsdGridLocked(1.0f, 1.0f, occluders, occluderCount);
+  if (drawGsHud) {
+    drawGsHudSubRect(-1.f, -1.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f);
   }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   std::lock_guard<std::mutex> lk(osdMu_);
-  return lastOsdVisible_ || onFpv;
+  return lastOsdVisible_ || drawGsHud;
 }
 
 void GlRenderer::syncGsHudLocked(maburplay::DirtyRect& outBarRect, maburplay::DirtyRect& outRecRect,
@@ -948,17 +941,43 @@ void GlRenderer::drawGsHudSubRect(float x0, float y0, float x1, float y1, float 
   glDisable(GL_BLEND);
 }
 
-void GlRenderer::drawGsHudOverlay() {
+bool GlRenderer::prepareGsHudOverlay(NdcRect outOccluders[2], int& outCount,
+                                     bool trackOsdRenderState) {
+  outCount = 0;
+  maburplay::DirtyRect barRect{}, recRect{};
+  bool recVisible = false;
   bool ready = false;
   {
     std::lock_guard<std::mutex> lk(gsHudMu_);
-    maburplay::DirtyRect barRect{}, recRect{};
-    bool recVisible = false;
-    syncGsHudLocked(barRect, recRect, recVisible);
-    ready = gsHudTexAllocated_;
+    const bool onFpv = linkStatsOnFpv_;
+    if (trackOsdRenderState) {
+      lastLinkStatsOnFpv_ = onFpv;
+    }
+    if (onFpv) {
+      syncGsHudLocked(barRect, recRect, recVisible);
+      ready = gsHudTexAllocated_;
+    }
+    if (trackOsdRenderState) {
+      gsHudOsdRenderedVersion_ = gsHudVersion_;
+    }
   }
-  if (!ready) return;
-  drawGsHudSubRect(-1.f, -1.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f);
+  if (!ready) return false;
+
+  const auto hudRectToNdc = [](const maburplay::DirtyRect& r) {
+    NdcRect n{};
+    n.x0 = -1.f + 2.f * (static_cast<float>(r.x) / static_cast<float>(kHudWidth));
+    n.x1 = -1.f + 2.f * (static_cast<float>(r.x + r.w) / static_cast<float>(kHudWidth));
+    n.y1 = 1.f - 2.f * (static_cast<float>(r.y) / static_cast<float>(kHudHeight));
+    n.y0 = 1.f - 2.f * (static_cast<float>(r.y + r.h) / static_cast<float>(kHudHeight));
+    return n;
+  };
+  if (barRect.w > 0 && barRect.h > 0) {
+    outOccluders[outCount++] = hudRectToNdc(barRect);
+  }
+  if (recVisible && recRect.w > 0 && recRect.h > 0) {
+    outOccluders[outCount++] = hudRectToNdc(recRect);
+  }
+  return true;
 }
 
 void GlRenderer::renderLinkStatsCard(GLuint targetTex, int width, int height) {
@@ -1039,7 +1058,7 @@ void GlRenderer::renderLinkStatsCard(GLuint targetTex, int width, int height) {
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-void GlRenderer::drawOsdGridLocked(float sx, float sy) {
+void GlRenderer::drawOsdGridLocked(float sx, float sy, const NdcRect* occluders, int occluderCount) {
   int rows = 0, cols = 0;
   std::vector<uint16_t> cells;
   bool canDrawOsd = false;
@@ -1083,6 +1102,16 @@ void GlRenderer::drawOsdGridLocked(float sx, float sy) {
         if (ch == 0 || ch == 0x20) continue;
         const float x0 = -sx + (2.f * sx * static_cast<float>(c) / static_cast<float>(cols));
         const float x1 = -sx + (2.f * sx * static_cast<float>(c + 1) / static_cast<float>(cols));
+        bool occluded = false;
+        for (int oi = 0; oi < occluderCount; ++oi) {
+          const NdcRect& occ = occluders[oi];
+          // Cell y0 is top, y1 is bottom (y1 < y0); occ.y0 is bottom, occ.y1 is top.
+          if (x0 < occ.x1 && x1 > occ.x0 && y1 < occ.y1 && y0 > occ.y0) {
+            occluded = true;
+            break;
+          }
+        }
+        if (occluded) continue;
         const int gx = cell % kAtlasCols;
         const int gy = cell / kAtlasCols;
         const float u0 = (gx * kGlyphW) / atlasW;
