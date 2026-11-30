@@ -8,6 +8,7 @@
 #include <optional>
 #include <utility>
 
+#include "auto_walls.h"  // chip_self_measures
 #include "mabur/camera_modes.h"
 #include "mabur/config_params.h"
 #include "mabur/rc_proto.h"
@@ -960,6 +961,52 @@ MenuNode ldpc_row(const Deps& d) {
   return n;
 }
 
+// The entries the last automatic run could not measure, "64 (40 MHz), 144 (40 MHz)";
+// "" when there is no such run or it missed nothing.
+std::string unmeasured_entries(const Deps& d) {
+  if (!d->snap || !d->snap->walls) return std::string();
+  std::string out;
+  for (const WallsFailed& f : d->snap->walls->failed) {
+    if (!out.empty()) out += ", ";
+    out += std::to_string(f.ch) + " (" + std::to_string(f.bw) + " MHz)";
+  }
+  return out;
+}
+
+// The drone's IDENT chip when it is known and cannot measure its walls; "" otherwise.
+std::string unmeasuring_chip(const Deps& d) {
+  if (!d->snap || !d->snap->drone_ident || d->snap->drone_ident->chip.empty()) return std::string();
+  const std::string& chip = d->snap->drone_ident->chip;
+  return maburgs::chip_self_measures(chip) ? std::string() : chip;
+}
+
+MenuNode tx_power_row(const Deps& d) {
+  MenuNode n = drone_choice(d, "link.txpower", "TX power", "RADIO_PWR_MODE");
+  n.choices = [d] {
+    return std::vector<Choice>{{"none", "Default", "", true},
+                               {"offset", "Measured", "", unmeasuring_chip(d).empty()}};
+  };
+  n.confirm = [](const std::string& v) {
+    return v == "offset"
+               ? std::string("The drone measures its TX power now: video pauses a few seconds per "
+                             "channel. Do this on the ground.")
+               : std::string();
+  };
+  n.warn = [d] { return unmeasured_entries(d).empty() ? std::string() : std::string("⚠"); };
+  n.help = [d] {
+    const std::string chip = unmeasuring_chip(d);
+    if (!chip.empty())
+      return "This drone's radio (" + chip + ") cannot measure its TX power: it flies the "
+             "chip's own power table.";
+    const std::string miss = unmeasured_entries(d);
+    if (miss.empty())
+      return std::string("Default flies the radio chip's own power table; Measured uses the "
+                         "power the drone measured for each channel.");
+    return "Not measured on " + miss + ": the chip's own power table applies there.";
+  };
+  return n;
+}
+
 // --- Recording ---------------------------------------------------------
 
 bool gs_records(const Deps& d) { return d->cfg->dvr.target != "vtx"; }
@@ -1484,6 +1531,7 @@ std::vector<MenuNode> build_menu_tree(const MenuTreeDeps& deps) {
               rows.push_back(bitrate_row(d));
               rows.push_back(airtime_row(d));
               rows.push_back(ldpc_row(d));
+              rows.push_back(tx_power_row(d));
               return rows;
             }),
       group("rec", "Recording", "What REC records, and where.", [d] { return rec_rows(d); }),

@@ -7,9 +7,12 @@
 // drive it with plain snapshots.
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
+#include "auto_walls.h"
 #include "cal_plan.h"
 #include "cal_session.h"
 #include "mabur/cal_proto.h"
@@ -58,6 +61,47 @@ uint8_t cal_effective_width(uint8_t gs_width, bool linked, uint8_t peer_width);
 
 // The sideport's link.cal input: present only while the run owns the air.
 StatsCalIn cal_sideport(const CalSession& s);
+
+// The sideport's link.walls input: absent until `a` has started a run. While
+// `a`'s run is active the session's current entry is the one being asked;
+// the tally is the last ended run's.
+StatsWallsIn walls_sideport(const AutoWalls& a, const CalSession& s);
+
+// One core tick's view of what the automatic wall run depends on. The
+// parameter fields must describe the current drone session: the caller
+// reads them after ParamHost::tick() has seen this tick's session.
+struct AutoWallsTickIn {
+  bool in_session = false;
+  bool cal_capable = false;  // the linked peer's caps are known and carry CAP_CALIBRATE
+  bool pick_open = false;    // the boot channel pick has not closed
+  bool video = false;        // link video is flowing (VrxController::video_flowing)
+  ParamListState list = ParamListState::None;
+  bool table_mismatch = false;
+  std::optional<std::string> pwr_mode;  // RADIO_PWR_MODE's value text; nullopt: none yet
+  std::optional<std::string> chip;      // the drone's IDENT chip; nullopt: no answer yet
+  bool ident_gave_up = false;           // DroneIdent::gave_up(): no IDENT answer will come
+  std::vector<mabur::cal::SweepSpec> needed;
+};
+
+// Runs AutoWalls against the session once per core tick: starts a run when
+// it is due (no pick, ask only if missing, go on past a failed entry),
+// watches it end, and returns the lines that narrate it, without a prefix.
+// A refused start is retried every tick and logged once per distinct reason.
+// A link drop that dismissed a waiting trigger of a drone that could have
+// triggered says so once. An entry of the ended run's failed list the drone
+// reports measured after the stop says so once. RADIO_PWR_MODE read as none (in session, list
+// complete) aborts the automatic run, never a manual one, and its result
+// names no failed entry.
+class AutoWallsDriver {
+ public:
+  std::vector<std::string> tick(CalSession& s, const AutoWallsTickIn& in, uint64_t now_ms);
+  const AutoWalls& walls() const { return walls_; }
+
+ private:
+  AutoWalls walls_;
+  std::random_device rd_;
+  std::string refused_;  // the last refusal logged
+};
 
 // Turns successive snapshots (one per core tick) into the run's milestone
 // lines: the start (at the moment the run first commands the drone, after

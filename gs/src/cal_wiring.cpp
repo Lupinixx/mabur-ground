@@ -71,6 +71,95 @@ StatsCalIn cal_sideport(const CalSession& s) {
   return out;
 }
 
+StatsWallsIn walls_sideport(const AutoWalls& a, const CalSession& s) {
+  StatsWallsIn out;
+  out.present = a.active() || a.runs() > 0;
+  if (!out.present) return out;
+  out.running = a.active();
+  out.run = a.runs() + (a.active() ? 1 : 0);
+  if (out.running) {
+    const CalSnapshot snap = s.snapshot();
+    out.k = static_cast<uint32_t>(snap.sweep_n ? snap.sweep_i + 1 : 0);
+    out.n = static_cast<uint32_t>(snap.sweep_n);
+    out.ch = snap.cur.channel;
+    out.bw = snap.cur.bw;
+    out.measuring = snap.state == CalSession::State::Sweep ||
+                    snap.state == CalSession::State::AwaitDone;
+  }
+  if (const AutoWallsResult* r = a.last()) {
+    out.needed = r->needed;
+    out.held = r->held;
+    out.measured = r->measured;
+    out.failed = r->failed;
+  }
+  return out;
+}
+
+std::vector<std::string> AutoWallsDriver::tick(CalSession& s, const AutoWallsTickIn& in,
+                                               uint64_t now_ms) {
+  std::vector<std::string> out;
+  AutoWallsIn win;
+  win.in_session = in.in_session;
+  // Wait for the drone's IDENT; with none coming, its own refusal is the check.
+  const bool measures = in.chip ? chip_self_measures(*in.chip) : in.ident_gave_up;
+  win.cal_capable = in.in_session && in.cal_capable && measures;
+  win.params_complete = in.list == ParamListState::Complete && !in.table_mismatch;
+  win.mode_offset = in.pwr_mode == std::optional<std::string>("offset");
+  win.cal_busy = s.running() || s.state() == CalSession::State::Picking;
+  win.pick_open = in.pick_open;
+  win.video = in.video;
+  win.cal_air = s.running();
+  win.needed = in.needed;
+  const uint32_t dismissed_before = walls_.dismissals();
+  const bool due = walls_.due(win);
+  if (walls_.dismissals() != dismissed_before)
+    out.push_back(
+        "CAL auto: link lost before the run could start; toggle TX power or restart maburgs to measure");
+  if (due) {
+    std::string err;
+    if (s.start(rd_(), win.needed, now_ms, &err, CalRunOpts{false, true, true})) {
+      walls_.note_started(win.needed);
+      refused_.clear();
+      out.push_back("CAL auto: asking the drone for " + std::to_string(win.needed.size()) +
+                    " walls");
+    } else if (err != refused_) {
+      refused_ = err;
+      out.push_back("CAL auto: start refused: " + err);
+    }
+  }
+  // Default read while the automatic run goes: the operator turned the
+  // measured power off, so the rest of the run is not wanted.
+  if (walls_.active() && s.running() && win.in_session && win.params_complete &&
+      in.pwr_mode == std::optional<std::string>("none")) {
+    s.abort("TX power set to Default");
+    walls_.note_stopped();
+    out.push_back("CAL auto: stopped: TX power set to Default");
+  }
+  const uint32_t runs_before = walls_.runs();
+  const std::vector<AutoWallsResult::Failed> failed_before =
+      walls_.last() ? walls_.last()->failed : std::vector<AutoWallsResult::Failed>{};
+  walls_.observe(s.snapshot(), s.sweeps());
+  if (walls_.runs() == runs_before && walls_.last()) {
+    // An entry the drone finished after the stop left the failed list.
+    const auto& now_failed = walls_.last()->failed;
+    for (const auto& f : failed_before)
+      if (std::none_of(now_failed.begin(), now_failed.end(),
+                       [&](const AutoWallsResult::Failed& e) { return e.ch == f.ch && e.bw == f.bw; }))
+        out.push_back("CAL auto: " + std::to_string(f.ch) + "/" + std::to_string(f.bw) +
+                      " measured after the stop");
+  }
+  if (walls_.runs() != runs_before) {
+    const AutoWallsResult& r = *walls_.last();
+    std::string line = "CAL auto: ended needed=" + std::to_string(r.needed) +
+                       " held=" + std::to_string(r.held) +
+                       " measured=" + std::to_string(r.measured);
+    for (const auto& f : r.failed)
+      line += " failed=" + std::to_string(f.ch) + "/" + std::to_string(f.bw) + " (" + f.why + ")";
+    out.push_back(std::move(line));
+  }
+  return out;
+}
+
 std::vector<std::string> CalNarrator::observe(const CalSnapshot& snap,
                                               const std::vector<cal::SweepSpec>& sweeps) {
   std::vector<std::string> out;
@@ -115,9 +204,16 @@ std::vector<std::string> CalNarrator::observe(const CalSnapshot& snap,
       const auto sk = std::find(snap.skipped.begin(), snap.skipped.end(), tok);
       std::string how = " done";
       if (sk != snap.skipped.end()) {
-        how = " skipped: the drone cannot measure its walls";
         const size_t k = static_cast<size_t>(sk - snap.skipped.begin());
-        if (k < snap.skip_reason.size() && snap.skip_reason[k] == "unparked") how += " on this channel";
+        const std::string why = k < snap.skip_reason.size() ? snap.skip_reason[k] : "unsupported";
+        if (why == "unsupported")
+          how = " skipped: the drone cannot measure its walls";
+        else if (why == "unparked")
+          how = " skipped: the drone cannot measure its walls on this channel";
+        else if (why == "held")
+          how = " skipped: the drone already has this measurement";
+        else  // a keep_going run's refusal or failed result
+          how = " failed: " + why;
       }
       out.push_back("calibration sweep " + k_of_n(i, sweeps.size()) + " " + tok + how);
     }

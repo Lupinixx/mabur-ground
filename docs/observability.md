@@ -251,6 +251,54 @@ walls, so the drone's cache can then hold that run's result rather than the
 pre-run table, unlike the "cache is as it was" in the drone's calibration
 page.
 
+### `link.walls` — automatic wall run
+
+`link.walls{running, run, k, n, ch, bw, measuring, needed, held, measured,
+failed}`: maburgs' automatic wall run (`AutoWalls` in `gs/src/auto_walls.h`,
+via `walls_sideport()` in `gs/src/cal_wiring.h`), absent until the first
+run starts and then present for the rest of the process, every key always
+there. The run is the one maburgs starts itself while the linked drone's
+`RADIO_PWR_MODE` reads `offset`; a `maburcal` run is not one and shows only
+in `link.cal`. Design: the automatic run in
+[`docs/calibration.md`](https://github.com/gilankpam/mabur/blob/master/docs/calibration.md).
+
+- `running` — a run is in progress.
+- `run` — runs ended so far, plus one while one runs: the number of the run
+  `running` describes, or of the last one when it is false.
+- `k`, `n` — while running, the entry being asked, 1-based, out of the
+  run's entries; 0 otherwise.
+- `ch`, `bw` — while running, that entry's channel and width; 0 otherwise.
+- `measuring` — while running, the drone accepted the entry and is
+  measuring it (the session is in `sweep` or `await_done`); false while the
+  command waits for its ack, and when not running.
+- `needed` — the last ended run's entries; 0 before one has ended.
+- `held` — of those, the ones the drone already held (answered held, not
+  measured again).
+- `measured` — of those, the ones the drone measured.
+- `failed` — the rest, `[{ch, bw, why}]`: `why` is the drone's refusal or
+  wall result (`disturbed`, `unparked`, `unsupported`, ...) or the run's
+  failure reason; empty when none failed, and for a run `RADIO_PWR_MODE`
+  set to `none` stopped (the operator's stop, not a failure). The drone
+  hears nothing while it measures, so the entry it was measuring when a run
+  failed or was aborted may still finish: its Ok report, if it arrives
+  before another run starts, moves that entry from `failed` to `measured`.
+
+maburtop draws `walls <k>/<n> ch<ch>/<bw>` while a run is in progress (e.g.
+`walls 6/8 ch64/40`), then `walls ok` or `walls failed <ch>/<bw>,...` for the
+last ended run, after the `CAL` cell on the top bar and in the compact
+header. maburgs logs `maburgs: CAL auto: asking the drone for <n> walls` when
+a run starts, `maburgs: CAL auto: start refused: <why>` once per distinct
+reason while a start is refused, and `maburgs: CAL auto: ended needed=<n>
+held=<n> measured=<n>` plus ` failed=<ch>/<bw> (<why>)` per failed entry
+when it ends, then `maburgs: CAL auto: <ch>/<bw> measured after the stop`
+for a failed entry the drone's late report moves to `measured`; `maburgs: CAL auto: stopped: TX power set to Default` when
+`RADIO_PWR_MODE` reads `none` during a run (which ends at once, with no
+failed entry), and `maburgs: CAL auto: link lost before the run could
+start; toggle TX power or restart maburgs to measure` once when a link
+drop dismisses a run that was waiting, from a session video flowed in, of
+a drone that could have run it
+([`docs/calibration.md`](https://github.com/gilankpam/mabur/blob/master/docs/calibration.md)).
+
 ### `link.vtx` — the drone's parameters
 
 `link.vtx{linked, alive, table_mismatch, list, pending, rows[], stats}`:

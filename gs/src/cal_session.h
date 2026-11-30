@@ -57,6 +57,14 @@ struct CalSessionCfg {
   double margin_db = 1.0;
 };
 
+// Per-run options of CalSession::start; the defaults are the operator's
+// manual run.
+struct CalRunOpts {
+  bool pick = true;
+  bool if_missing = false;
+  bool keep_going = false;
+};
+
 // What one width's capacity sweep produced so far in this run.
 struct WidthResult {
   bool have_eff = false;    // a capacity sweep was analysed with its SweepDone
@@ -107,17 +115,29 @@ class CalSession {
   // not known yet, or a peer without CAP_CALIBRATE. A wall sweep naming no
   // channel measures the link's; a run that reaches one with no link
   // channel known fails there.
+  //
+  // `opts` shapes one run: pick == false starts the first sweep at once
+  // whatever the picker's mode; if_missing marks every wall command so the
+  // drone answers Held for a channel it already holds (skipped as "held" in
+  // any run); keep_going turns a wall sweep's other refusals and every wall
+  // result but Ok into skips, so one bad entry does not end the run (a
+  // missing report still fails it).
   bool start(uint32_t nonce, std::vector<mabur::cal::SweepSpec> sweeps, uint64_t now_ms,
-             std::string* err);
+             std::string* err, CalRunOpts opts = {});
 
   // The drone's SweepAck, SweepDone and Applied. Anything naming another
   // nonce, another sweep or arriving in the wrong state is ignored. A wall
-  // sweep refused as Unsupported (a chip that cannot measure itself) is
-  // skipped and the run goes on; any other refusal fails the run. A
-  // SweepDone closes a wall sweep at once -- skipping it when the result is
-  // Unparked (a channel the drone cannot measure), failing the run on any
-  // other result but Ok, and standing in for an ack that never arrived -- and
-  // a capacity sweep once its frames have been quiet for tail_quiet_ms.
+  // sweep answered Unsupported (a chip that cannot measure itself) or Held
+  // (an if_missing sweep the drone already holds) is skipped and the run
+  // goes on; any other refusal fails the run, unless keep_going skips a
+  // wall sweep's refusal too. A SweepDone closes a wall sweep at once --
+  // skipping it when the result is Unparked (a channel the drone cannot
+  // measure), failing the run on any other result but Ok (skipping it
+  // instead under keep_going), and standing in for an ack that never
+  // arrived -- and a capacity sweep once its frames have been quiet for
+  // tail_quiet_ms. A SweepDone of a run that has ended is answered with
+  // another round of Aborts; an Ok wall report of the sweep in flight when
+  // a run failed or was aborted also lands in the snapshot's late_ok.
   void on_mav(const mabur::cal::CalMsg& m, uint64_t now_ms);
 
   // The caller's once-per-pass tick, called after the pass has handled the
@@ -237,6 +257,7 @@ class CalSession {
   uint64_t now_ = 0;  // see advance()
   uint64_t pick_start_ms_ = 0;
   bool reloc_ordered_ = false;
+  CalRunOpts opts_;
   uint8_t reloc_to_ = 0;
   uint8_t channel_ = 0;
   std::string pick_note_;
@@ -279,6 +300,7 @@ class CalSession {
   std::vector<WallReport> walls_;
   std::vector<std::string> skipped_;
   std::vector<std::string> skip_reason_;
+  std::vector<std::string> late_ok_;
 };
 
 struct CalSnapshot {
@@ -296,7 +318,13 @@ struct CalSnapshot {
   std::array<WidthResult, 2> width;  // [0] = 20 MHz, [1] = 40 MHz
   std::vector<WallReport> walls;     // one per finished wall sweep, in run order
   std::vector<std::string> skipped;  // tokens of sweeps the drone could not run
-  std::vector<std::string> skip_reason;  // why, one per skipped token: "unsupported", "unparked"
+  // Why, one per skipped token: "unsupported", "unparked", "held", or
+  // (under keep_going) the drone's refusal or wall result.
+  std::vector<std::string> skip_reason;
+  // Tokens of wall sweeps the drone reported Ok after the run had stopped:
+  // it hears nothing while it measures, so a sweep in flight at an abort
+  // may still finish, and the drone stores and flies those walls.
+  std::vector<std::string> late_ok;
   std::string fail_reason;
 };
 
