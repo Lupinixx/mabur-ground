@@ -194,20 +194,25 @@ test('cal_view helpers validate readiness and format reports', () => {
     channel: 149,
     pickNote: 'auto ch 149',
     marginDb: 1.0,
+    skipped: [{ token: 'power40@149', reason: 'held' }],
     results: [
       {
         bw: 20,
         haveWalls: true,
+        wallChannel: 149,
+        anchor: 44,
+        floorEvmDb: -21.5,
         haveEff: true,
         effUnknown: false,
         applied: true,
         applyReason: 'ok',
-        rates: [{ rate: 0, wall: 12, floor: -20, park: 8, verifyPct: 100, eff: 0.72, flags: [] }],
+        rates: [{ rate: 0, wall: 12, park: 8, eff: 0.72, flags: [] }],
       },
     ],
     logs: ['calibration done'],
   });
-  assert.match(rep, /=== 20 MHz \(applied: ok\) ===/);
-  assert.match(rep, /mcs0\s+12\s+-20\s+8\s+100%\s+\.72/);
+  assert.match(rep, /=== 20 MHz \(applied: ok\) \[ch=149 anchor=44 floor=-21\.5dB\] ===/);
+  assert.match(rep, /mcs0\s+12\s+8\s+\.72/);
+  assert.match(rep, /skipped: power40@149\(held\)/);
   assert.match(rep, /calibration done/);
 });

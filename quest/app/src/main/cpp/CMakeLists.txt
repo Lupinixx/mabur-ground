@@ -115,6 +115,7 @@ add_library(mabur_quest_core STATIC
   ${GROUND_DIR}/gs/src/window_sampler.cpp
   ${GROUND_DIR}/gs/src/cal_analysis.cpp
   ${GROUND_DIR}/gs/src/cal_plan.cpp
+  ${GROUND_DIR}/gs/src/auto_walls.cpp
   ${GROUND_DIR}/gs/src/cal_session.cpp
   ${GROUND_DIR}/gs/src/cal_picker.cpp
   ${GROUND_DIR}/gs/src/cal_log.cpp

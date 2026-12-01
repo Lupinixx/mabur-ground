@@ -19,9 +19,9 @@
   });
 
   const SWEEP_ITEMS = [
-    { token: 'power20', label: 'Power 20', bw: 20 },
+    { token: 'power20', label: 'Wall 20', bw: 20 },
     { token: 'cap20', label: 'Cap 20', bw: 20 },
-    { token: 'power40', label: 'Power 40', bw: 40 },
+    { token: 'power40', label: 'Wall 40', bw: 40 },
     { token: 'cap40', label: 'Cap 40', bw: 40 },
   ];
 
@@ -33,7 +33,6 @@
     await_done: 'Settling',
     analyze: 'Analyzing',
     apply: 'Applying',
-    verify: 'Verifying',
     done: 'Done',
     failed: 'Failed',
   };
@@ -74,13 +73,6 @@
     if (st === 'done') return 'tag-good';
     if (st === 'failed') return 'tag-err';
     return 'tag-neutral';
-  }
-
-  function verifyClass(v) {
-    if (v === null || v === undefined) return 'dim4';
-    if (v >= 90) return 'v-ok';
-    if (v > 0) return 'v-warn';
-    return 'v-err';
   }
 </script>
 
@@ -140,7 +132,7 @@
         {/each}
       </div>
       <div class="hint">
-        Measures per-MCS TXAGC power walls and capacity efficiency over the air, then applies and verifies on the drone. Keep props off and drone bench-mounted.
+        Triggers drone self-measured TX power walls (8812EU) and measures capacity efficiency over the air. Keep props off and drone bench-mounted.
       </div>
     </div>
 
@@ -179,7 +171,11 @@
             {/if}
           </span>
           {#if cal.cellCount > 0}
-            <span>{cal.cellIdx}/{cal.cellCount} ({pct}%)</span>
+            <span>
+              {cal.kind === 'wall'
+                ? `${cal.cellIdx}s / ${cal.cellCount}s (${pct}%)`
+                : `${cal.cellIdx}/${cal.cellCount} (${pct}%)`}
+            </span>
           {/if}
         </div>
         {#if cal.cellCount > 0}
@@ -196,6 +192,12 @@
     {/if}
     {#if cal?.failReason}
       <div class="qmsg err">{cal.failReason}</div>
+    {/if}
+    {#if cal?.skipped?.length}
+      <div class="cal-banner warn">
+        <Icon name="info" size="15px" />
+        <span>Skipped: {cal.skipped.map((s) => (s.reason ? `${s.token} (${s.reason})` : s.token)).join(', ')}</span>
+      </div>
     {/if}
   </div>
 
@@ -216,6 +218,11 @@
               {w.applied ? 'Applied to drone' : 'Not applied'}
             </span>
           </div>
+          {#if w.haveWalls && w.anchor !== null && w.anchor !== undefined}
+            <div class="cal-apply-note num">
+              CH {w.wallChannel ?? '-'} · anchor {w.anchor} · floor {Number(w.floorEvmDb ?? 0).toFixed(1)} dB
+            </div>
+          {/if}
           {#if w.applyReason && w.applyReason !== 'ok'}
             <div class="cal-apply-note">{w.applyReason}</div>
           {/if}
@@ -232,7 +239,6 @@
                   <th>Rate</th>
                   <th>Wall</th>
                   <th>Park</th>
-                  <th>Verify</th>
                   <th>Eff</th>
                   <th>Flags</th>
                 </tr>
@@ -243,9 +249,6 @@
                     <td>MCS{r.rate}</td>
                     <td>{r.wall ?? '-'}</td>
                     <td>{r.park ?? '-'}</td>
-                    <td class={verifyClass(r.verifyPct)}>
-                      {r.verifyPct !== null && r.verifyPct !== undefined ? `${r.verifyPct}%` : '-'}
-                    </td>
                     <td>{formatEff(r.eff)}</td>
                     <td class="cal-flags">
                       {#if r.flags?.length}

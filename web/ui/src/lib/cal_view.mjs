@@ -28,6 +28,9 @@ export function defaultCalState() {
     lastError: null,
     logPath: null,
     logs: [],
+    wallReports: [],
+    skipped: [],
+    lateOk: [],
     results: [],
   };
 }
@@ -78,21 +81,22 @@ export function formatCalReport(cal) {
 
   if (widths.length) {
     for (const w of widths) {
+      const wallMeta =
+        w.haveWalls && w.anchor !== null && w.anchor !== undefined
+          ? ` [ch=${w.wallChannel ?? '-'} anchor=${w.anchor} floor=${Number(w.floorEvmDb ?? 0).toFixed(1)}dB]`
+          : '';
       lines.push('');
       lines.push(
-        `=== ${w.bw} MHz (${w.applied ? 'applied' : 'not applied'}${w.applyReason ? `: ${w.applyReason}` : ''}) ===`,
+        `=== ${w.bw} MHz (${w.applied ? 'applied' : 'not applied'}${w.applyReason ? `: ${w.applyReason}` : ''})${wallMeta} ===`,
       );
-      lines.push('rate   wall  floor  park  verify   eff  flags');
+      lines.push('rate   wall  park   eff  flags');
       for (const r of w.rates || []) {
         const wall = r.wall === null || r.wall === undefined ? '-' : String(r.wall);
-        const floor = r.floor === null || r.floor === undefined ? '-' : String(r.floor);
         const park = r.park === null || r.park === undefined ? '-' : String(r.park);
-        const verify =
-          r.verifyPct === null || r.verifyPct === undefined ? '-' : `${r.verifyPct}%`;
         const eff = formatEff(r.eff);
         const flags = Array.isArray(r.flags) && r.flags.length ? r.flags.join(',') : '-';
         lines.push(
-          `mcs${r.rate}  ${wall.padStart(5)}  ${floor.padStart(5)}  ${park.padStart(4)}  ${verify.padStart(6)}  ${eff.padStart(4)}  ${flags}`,
+          `mcs${r.rate}  ${wall.padStart(5)}  ${park.padStart(4)}  ${eff.padStart(4)}  ${flags}`,
         );
       }
       if (w.effUnknown) {
@@ -104,6 +108,16 @@ export function formatCalReport(cal) {
   } else {
     lines.push('');
     lines.push('No calibration measurements recorded in this session yet.');
+  }
+
+  if (Array.isArray(cal.skipped) && cal.skipped.length) {
+    lines.push('');
+    lines.push(
+      `skipped: ${cal.skipped.map((s) => (s.reason ? `${s.token}(${s.reason})` : s.token)).join(', ')}`,
+    );
+  }
+  if (Array.isArray(cal.lateOk) && cal.lateOk.length) {
+    lines.push(`late ok: ${cal.lateOk.join(', ')}`);
   }
 
   if (Array.isArray(cal.logs) && cal.logs.length) {

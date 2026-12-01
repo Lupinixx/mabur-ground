@@ -275,33 +275,43 @@ std::string buildQuestVideoJson(const VideoMetricsSnapshot& m, bool colortrans,
 }
 
 std::vector<mabur::cal::SweepSpec> calDefaultSweeps(uint8_t rxWidth, const maburgs::LadderCfg& ladder) {
-  std::vector<mabur::cal::SweepSpec> out = {{mabur::cal::Kind::Power, 20},
+  std::vector<mabur::cal::SweepSpec> out = {{mabur::cal::Kind::Wall, 20},
                                             {mabur::cal::Kind::Capacity, 20}};
   const bool flies40 = rxWidth == 40 &&
                        std::any_of(ladder.ladder.begin(), ladder.ladder.end(),
                                    [](const maburgs::Rung& r) { return r.bw == 40; });
   if (flies40) {
-    out.push_back({mabur::cal::Kind::Power, 40});
+    out.push_back({mabur::cal::Kind::Wall, 40});
     out.push_back({mabur::cal::Kind::Capacity, 40});
   }
   return out;
 }
 
 bool parseCalToken(const std::string& tok, mabur::cal::SweepSpec* spec) {
-  if (tok == "power20") { *spec = {mabur::cal::Kind::Power, 20}; return true; }
-  if (tok == "power40") { *spec = {mabur::cal::Kind::Power, 40}; return true; }
   if (tok == "cap20") { *spec = {mabur::cal::Kind::Capacity, 20}; return true; }
   if (tok == "cap40") { *spec = {mabur::cal::Kind::Capacity, 40}; return true; }
-  return false;
+  const size_t at = tok.find('@');
+  const std::string head = tok.substr(0, at);
+  if (head != "power20" && head != "power40") return false;
+  const uint8_t bw = head == "power20" ? 20 : 40;
+  if (at == std::string::npos) {
+    *spec = {mabur::cal::Kind::Wall, bw};
+    return true;
+  }
+  const std::string chStr = tok.substr(at + 1);
+  if (chStr.empty() || chStr.size() > 3 ||
+      !std::all_of(chStr.begin(), chStr.end(), [](unsigned char c) { return std::isdigit(c); })) {
+    return false;
+  }
+  const int ch = std::stoi(chStr);
+  if (ch < 1 || ch > 177) return false;
+  *spec = {mabur::cal::Kind::Wall, bw, static_cast<uint8_t>(ch)};
+  return true;
 }
 
 std::vector<std::string> calFlagsArray(uint32_t flags) {
   static constexpr std::pair<uint32_t, const char*> kNames[] = {
-      {maburgs::kCalNoDip, "no_dip"},
-      {maburgs::kCalUndetermined, "undetermined"},
-      {maburgs::kCalNarrow, "narrow"},
       {maburgs::kCalSaturated, "saturated"},
-      {maburgs::kCalCardDisagree, "card_disagree"},
       {maburgs::kCalTxBound, "tx_bound"},
       {maburgs::kCalLossy, "lossy"},
       {maburgs::kCalLost, "lost"},
@@ -349,6 +359,9 @@ std::string buildCalStateJson(bool connected, const std::string& modeStr, bool l
     j["pickNote"] = "";
     j["stampMismatch"] = 0;
     j["failReason"] = "";
+    j["wallReports"] = nlohmann::json::array();
+    j["skipped"] = nlohmann::json::array();
+    j["lateOk"] = nlohmann::json::array();
     j["results"] = nlohmann::json::array();
     return j.dump();
   }
@@ -373,13 +386,55 @@ std::string buildCalStateJson(bool connected, const std::string& modeStr, bool l
   j["stampMismatch"] = snap.stamp_mismatch;
   j["failReason"] = snap.fail_reason;
 
+  nlohmann::json wallReportsArr = nlohmann::json::array();
+  for (const auto& wr : snap.walls) {
+    nlohmann::json wrj;
+    wrj["channel"] = static_cast<int>(wr.channel);
+    wrj["bw"] = static_cast<int>(wr.bw);
+    wrj["anchor"] = wr.anchor;
+    wrj["floorEvmDb"] = static_cast<double>(wr.floor_evm_x10) / 10.0;
+    nlohmann::json wallsArr = nlohmann::json::array();
+    for (int r = 0; r < 8; ++r) {
+      wallsArr.push_back(wr.walls[r] == mabur::rc::kWallUndetermined
+                             ? nlohmann::json(nullptr)
+                             : nlohmann::json(wr.walls[r]));
+    }
+    wrj["walls"] = std::move(wallsArr);
+    wallReportsArr.push_back(std::move(wrj));
+  }
+  j["wallReports"] = std::move(wallReportsArr);
+
+  nlohmann::json skipArr = nlohmann::json::array();
+  for (size_t i = 0; i < snap.skipped.size(); ++i) {
+    nlohmann::json sj;
+    sj["token"] = snap.skipped[i];
+    sj["reason"] = i < snap.skip_reason.size() ? snap.skip_reason[i] : std::string();
+    skipArr.push_back(std::move(sj));
+  }
+  j["skipped"] = std::move(skipArr);
+  j["lateOk"] = snap.late_ok;
+
   nlohmann::json resArr = nlohmann::json::array();
   const int bws[2] = {20, 40};
+  const int parkMarginSteps = mabur::margin_steps(marginDb);
   for (int wi = 0; wi < 2; ++wi) {
     const auto& w = snap.width[wi];
+    const maburgs::WallReport* matchedWall = nullptr;
+    for (auto it = snap.walls.rbegin(); it != snap.walls.rend(); ++it) {
+      if (it->bw == bws[wi]) {
+        matchedWall = &(*it);
+        break;
+      }
+    }
     nlohmann::json wj;
     wj["bw"] = bws[wi];
-    wj["haveWalls"] = w.have_walls;
+    wj["haveWalls"] = (matchedWall != nullptr);
+    wj["wallChannel"] = matchedWall ? nlohmann::json(static_cast<int>(matchedWall->channel))
+                                    : nlohmann::json(nullptr);
+    wj["anchor"] = matchedWall ? nlohmann::json(matchedWall->anchor) : nlohmann::json(nullptr);
+    wj["floorEvmDb"] = matchedWall
+                           ? nlohmann::json(static_cast<double>(matchedWall->floor_evm_x10) / 10.0)
+                           : nlohmann::json(nullptr);
     wj["haveEff"] = w.have_eff;
     wj["effUnknown"] = w.eff_unknown;
     wj["applied"] = w.applied;
@@ -388,18 +443,13 @@ std::string buildCalStateJson(bool connected, const std::string& modeStr, bool l
     for (int r = 0; r < 8; ++r) {
       nlohmann::json rj;
       rj["rate"] = r;
-      const auto& rw = w.walls[r];
       const auto& cp = w.cap[r];
-      uint32_t combFlags = 0;
-      if (w.have_walls) combFlags |= rw.flags;
-      if (w.have_eff) combFlags |= cp.flags;
-      const bool und = !w.have_walls || rw.wall == maburgs::kNoWall;
-      rj["wall"] = und ? nlohmann::json(nullptr) : nlohmann::json(rw.wall);
-      rj["floor"] = (und || rw.floor_idx == maburgs::kNoWall) ? nlohmann::json(nullptr)
-                                                             : nlohmann::json(rw.floor_idx);
-      rj["park"] = (und || w.park[r] == mabur::cal::kWallLeave) ? nlohmann::json(nullptr)
-                                                                : nlohmann::json(w.park[r]);
-      rj["verifyPct"] = w.verify_pct[r] >= 0 ? nlohmann::json(w.verify_pct[r]) : nlohmann::json(nullptr);
+      const uint32_t combFlags = w.have_eff ? cp.flags : 0u;
+      const bool hasWall =
+          matchedWall != nullptr && matchedWall->walls[r] != mabur::rc::kWallUndetermined;
+      rj["wall"] = hasWall ? nlohmann::json(matchedWall->walls[r]) : nlohmann::json(nullptr);
+      rj["park"] = hasWall ? nlohmann::json(matchedWall->walls[r] - parkMarginSteps)
+                           : nlohmann::json(nullptr);
       const bool effHidden =
           !w.have_eff || (cp.flags & (maburgs::kCalTxBound | maburgs::kCalLost)) != 0 || cp.eff <= 0.0;
       rj["eff"] = effHidden ? nlohmann::json(nullptr) : nlohmann::json(cp.eff);
