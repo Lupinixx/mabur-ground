@@ -666,7 +666,7 @@
         keyFp={keyFingerprint(ui.key)} {onLoadKey} {onClearKey} fonts={ui.osdFonts} />
     {/snippet}
     {#snippet vtx()}
-      <VtxPanel params={ui.params} paramsAt={ui.paramsAt} {displayHz} spotter={shownMode === 'spotter'} variant="card"
+      <VtxPanel params={ui.params} paramsAt={ui.paramsAt} {displayHz} adaptiveDisplay={true} spotter={shownMode === 'spotter'} variant="card"
         onSet={(id, text) => questCtl.paramSet(id, text)} />
     {/snippet}
     {#snippet cal()}

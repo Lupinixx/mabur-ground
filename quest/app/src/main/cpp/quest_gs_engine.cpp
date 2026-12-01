@@ -31,6 +31,7 @@
 #include "mabur/cal_mav.h"
 #include "mabur/cal_park.h"
 #include "mabur/config_params.h"
+#include "mabur/param_value.h"
 #include "mabur/link_key.h"
 #include "mabur/mav.h"
 #include "mabur/raw_dvr.h"
@@ -654,6 +655,8 @@ void QuestGsEngine::run(StartOpts opts) {
   webgs::WebPhase phase;
   uint64_t nextPhaseTickUs = nowUs();
   double lastReportedSrcHz = 0.0;
+  const int vencModeIdx = mabur::cfgparam::find("VENC_MODE");
+  int vencModeFps = 0;
   bool seenLowPower = false;
   bool lastArmed = false;
 
@@ -951,6 +954,25 @@ void QuestGsEngine::run(StartOpts opts) {
         if (sq != paramSeqSeen) {
           paramSeqSeen = sq;
           if (cb_.onParams) cb_.onParams(webgs::params_json(g, tNow / 1000));
+          const auto& pst = g.params()->state();
+          if (!pst.linked) {
+            vencModeFps = 0;
+          } else if (vencModeIdx >= 0) {
+            const auto& rs = pst.rows[static_cast<size_t>(vencModeIdx)];
+            if (rs.have_value) {
+              int fps = 0, w = 0, h = 0;
+              bool binning = false;
+              const std::string text = mabur::paramval::format_text(rs.value);
+              if (mabur::cfgparam::parse_mode_text(text, &fps, &w, &h, &binning) && fps > 20) {
+                vencModeFps = fps;
+                if (cb_.onSourceHz &&
+                    std::abs(static_cast<double>(fps) - lastReportedSrcHz) > 0.5) {
+                  lastReportedSrcHz = static_cast<double>(fps);
+                  cb_.onSourceHz(static_cast<float>(fps));
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -977,8 +999,8 @@ void QuestGsEngine::run(StartOpts opts) {
       const int16_t off = phase.tick(tNow, displayHz_.load(std::memory_order_relaxed), lp,
                                      phaseLock_.load(std::memory_order_relaxed));
       g.vrx()->set_snr_off(off);
-      if (cb_.onSourceHz && phase.src_hz() > 20.0 &&
-          std::abs(phase.src_hz() - lastReportedSrcHz) > 1.0) {
+      if (cb_.onSourceHz && vencModeFps == 0 && !stNow.drone_lp.value_or(false) &&
+          phase.src_hz() > 20.0 && std::abs(phase.src_hz() - lastReportedSrcHz) > 1.0) {
         lastReportedSrcHz = phase.src_hz();
         cb_.onSourceHz(static_cast<float>(lastReportedSrcHz));
       }
@@ -1053,6 +1075,11 @@ void QuestGsEngine::run(StartOpts opts) {
 
     if (dueHud && cb_.onLinkStats) {
       nextHudUs = tNow + 200'000;
+      if (opts.mode != webgs::Mode::Gs && cb_.onSourceHz && !st.drone_lp.value_or(false) &&
+          vm.fps > 20.0 && std::abs(vm.fps - lastReportedSrcHz) > 2.0) {
+        lastReportedSrcHz = vm.fps;
+        cb_.onSourceHz(static_cast<float>(vm.fps));
+      }
       maburplay::GsSnapshot snap{};
       snap.channel = st.channel > 0 ? std::optional<int>(st.channel) : std::nullopt;
       snap.scan_auto = st.chan && st.chan->scan_state != "off";

@@ -719,6 +719,16 @@ void XrApp::initDisplayRefreshRates() {
     return;
   }
   std::sort(supportedRefreshRates_.begin(), supportedRefreshRates_.end());
+  if (!supportedRefreshRates_.empty()) {
+    std::string list;
+    for (size_t i = 0; i < supportedRefreshRates_.size(); ++i) {
+      if (i > 0) list += ", ";
+      char buf[24];
+      std::snprintf(buf, sizeof(buf), "%.1f", supportedRefreshRates_[i]);
+      list += buf;
+    }
+    LOGI("supported display refresh rates: %s", list.c_str());
+  }
   if (!supportedRefreshRates_.empty() && pfnRequestDisplayRefreshRateFB_) {
     const float maxHz = supportedRefreshRates_.back();
     if (XR_SUCCEEDED(pfnRequestDisplayRefreshRateFB_(session_, maxHz))) {
@@ -734,26 +744,46 @@ void XrApp::updateRefreshRate() {
   if (srcHz <= 20.f || std::abs(srcHz - lastAppliedSourceHz_) < 0.5f) return;
   lastAppliedSourceHz_ = srcHz;
 
-  float bestHz = supportedRefreshRates_.back();
-  for (auto it = supportedRefreshRates_.rbegin(); it != supportedRefreshRates_.rend(); ++it) {
-    const float r = *it;
-    bool multiple = false;
-    for (int k = 1; k <= 4; ++k) {
-      if (std::abs(r - srcHz * static_cast<float>(k)) <= 2.5f) {
-        multiple = true;
+  float bestHz = -1.f;
+  float bestDiff = 1e9f;
+  for (float r : supportedRefreshRates_) {
+    const float diff = std::abs(r - srcHz);
+    if (diff <= 2.5f && diff < bestDiff) {
+      bestDiff = diff;
+      bestHz = r;
+    }
+  }
+  if (bestHz < 0.f) {
+    for (float r : supportedRefreshRates_) {
+      for (int k = 2; k <= 4; ++k) {
+        if (std::abs(r - srcHz * static_cast<float>(k)) <= 2.5f) {
+          bestHz = r;
+          break;
+        }
+      }
+      if (bestHz > 0.f) break;
+    }
+  }
+  if (bestHz < 0.f) {
+    for (float r : supportedRefreshRates_) {
+      if (r >= srcHz - 0.5f) {
+        bestHz = r;
         break;
       }
     }
-    if (multiple) {
-      bestHz = r;
-      break;
-    }
+  }
+  if (bestHz < 0.f) {
+    bestHz = supportedRefreshRates_.back();
   }
 
   if (std::abs(bestHz - requestedDisplayHz_) > 0.5f) {
-    if (XR_SUCCEEDED(pfnRequestDisplayRefreshRateFB_(session_, bestHz))) {
+    const XrResult res = pfnRequestDisplayRefreshRateFB_(session_, bestHz);
+    if (XR_SUCCEEDED(res)) {
       requestedDisplayHz_ = bestHz;
       LOGI("matched refresh rate %.1f Hz for %.1f Hz source", bestHz, srcHz);
+    } else {
+      LOGW("xrRequestDisplayRefreshRateFB(%.1f Hz) for %.1f Hz source failed (%d)", bestHz, srcHz,
+           static_cast<int>(res));
     }
   }
 }
@@ -811,6 +841,8 @@ void XrApp::pollEvents(bool& exitLoop) {
       case XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB: {
         const auto* dr = reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(&ev);
         if (dr->toDisplayRefreshRate > 20.f) {
+          LOGI("display refresh rate changed: %.1f -> %.1f Hz", dr->fromDisplayRefreshRate,
+               dr->toDisplayRefreshRate);
           displayHz_.store(dr->toDisplayRefreshRate, std::memory_order_relaxed);
           notifySpatialState();
         }
