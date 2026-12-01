@@ -59,7 +59,12 @@ void XrApp::setFpvGogglesMode(bool on) {
 
 void XrApp::recenterWindows() {
   std::lock_guard<std::mutex> lk(cmdMu_);
+  if (spatial_.fpvGogglesMode()) {
+    spatial_.setFpvGogglesMode(false);
+    spatialDirty_ = true;
+  }
   pendingRecenter_ = true;
+  pendingRecenterAfterTime_ = 0;
 }
 
 void XrApp::setScreenWidth(float widthM) {
@@ -848,6 +853,23 @@ void XrApp::pollEvents(bool& exitLoop) {
         }
         break;
       }
+      case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING: {
+        const auto* rsc =
+            reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(&ev);
+        LOGI("reference space change pending: type=%d changeTime=%lld poseValid=%d",
+             static_cast<int>(rsc->referenceSpaceType),
+             static_cast<long long>(rsc->changeTime),
+             static_cast<int>(rsc->poseValid));
+        std::lock_guard<std::mutex> lk(cmdMu_);
+        if (spatial_.fpvGogglesMode()) {
+          LOGI("exiting FPV focus mode on view recenter");
+          spatial_.setFpvGogglesMode(false);
+          spatialDirty_ = true;
+        }
+        pendingRecenter_ = true;
+        pendingRecenterAfterTime_ = rsc->changeTime;
+        break;
+      }
       default:
         break;
     }
@@ -983,10 +1005,19 @@ std::array<ControllerInput, 2> XrApp::pollControllers(XrTime predictedDisplayTim
   if (XR_FAILED(xrSyncActions(session_, &si))) return out;
 
   for (int i = 0; i < 2; ++i) {
-    XrActionStatePose pState{XR_TYPE_ACTION_STATE_POSE};
     XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
-    gi.action = aimPoseAction_;
     gi.subactionPath = handPaths_[i];
+
+    // Query Y/B click independently of aim-pose tracking so exiting Focus mode
+    // works even if the controller is outside the headset camera FOV.
+    XrActionStateBoolean bState{XR_TYPE_ACTION_STATE_BOOLEAN};
+    gi.action = toggleSettingsAction_;
+    xrGetActionStateBoolean(session_, &gi, &bState);
+    out[i].toggleSettingsPressed = bState.isActive && bState.currentState == XR_TRUE;
+    out[i].exitGogglesHeld = (i == 0) && out[i].toggleSettingsPressed;  // long-press Y
+
+    XrActionStatePose pState{XR_TYPE_ACTION_STATE_POSE};
+    gi.action = aimPoseAction_;
     xrGetActionStatePose(session_, &gi, &pState);
     if (!pState.isActive) continue;
 
@@ -1017,12 +1048,6 @@ std::array<ControllerInput, 2> XrApp::pollControllers(XrTime predictedDisplayTim
       out[i].thumbX = vState.currentState.x;
       out[i].thumbY = vState.currentState.y;
     }
-
-    XrActionStateBoolean bState{XR_TYPE_ACTION_STATE_BOOLEAN};
-    gi.action = toggleSettingsAction_;
-    xrGetActionStateBoolean(session_, &gi, &bState);
-    out[i].toggleSettingsPressed = bState.isActive && bState.currentState == XR_TRUE;
-    out[i].exitGogglesHeld = (i == 0) && out[i].toggleSettingsPressed;  // long-press Y
   }
   return out;
 }
@@ -1075,9 +1100,11 @@ void XrApp::renderFrame() {
   std::array<HandInput, 2> hands{};
   {
     std::lock_guard<std::mutex> lk(cmdMu_);
-    if (pendingRecenter_) {
+    if (pendingRecenter_ &&
+        (pendingRecenterAfterTime_ == 0 || fs.predictedDisplayTime >= pendingRecenterAfterTime_)) {
       spatial_.recenter(headPose);
       pendingRecenter_ = false;
+      pendingRecenterAfterTime_ = 0;
     }
     prevGoggles = spatial_.fpvGogglesMode();
     prevSettingsVis = spatial_.settingsVisibleInGoggles();
@@ -1154,15 +1181,29 @@ void XrApp::renderFrame() {
     }
   }
 
+  bool goggles = false;
   Pose statsPose{};
   float statsW = 1.05f, statsH = 0.164f;
   bool showStats = false;
+  Pose videoPose{};
+  float vidQuadW = 1.92f, vidQuadH = 1.08f;
+  bool showSettings = false;
+  Pose settingsPose{};
+  float settingsW = 0.30f, settingsH = 0.42f;
   {
     std::lock_guard<std::mutex> lk(cmdMu_);
+    goggles = spatial_.fpvGogglesMode();
     showStats = spatial_.isWindowVisible(WindowId::Stats);
     statsPose = spatial_.activePose(WindowId::Stats);
     statsW = spatial_.activeWidthM(WindowId::Stats);
     statsH = spatial_.activeHeightM(WindowId::Stats);
+    videoPose = spatial_.activePose(WindowId::Video);
+    vidQuadW = spatial_.activeWidthM(WindowId::Video);
+    vidQuadH = spatial_.activeHeightM(WindowId::Video);
+    showSettings = spatial_.isWindowVisible(WindowId::Settings);
+    settingsPose = spatial_.activePose(WindowId::Settings);
+    settingsW = spatial_.activeWidthM(WindowId::Settings);
+    settingsH = spatial_.activeHeightM(WindowId::Settings);
   }
   if (fs.shouldRender == XR_TRUE && showStats && statsSwapchain_.handle != XR_NULL_HANDLE &&
       renderer_.hasStatsCardChanged()) {
@@ -1181,7 +1222,6 @@ void XrApp::renderFrame() {
   }
 
   // Locate stereo views and render projection layer only when pointers/overlays need it.
-  const bool goggles = spatial_.fpvGogglesMode();
   const bool needProjLayer = !goggles || hasActiveControllerRay;
   std::vector<XrCompositionLayerProjectionView> projViews;
   bool haveProjViews = false;
@@ -1242,15 +1282,6 @@ void XrApp::renderFrame() {
     layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&ptLayer));
   }
 
-  Pose videoPose{};
-  float vidQuadW = 1.92f;
-  float vidQuadH = 1.08f;
-  {
-    std::lock_guard<std::mutex> lk(cmdMu_);
-    videoPose = spatial_.activePose(WindowId::Video);
-    vidQuadW = spatial_.activeWidthM(WindowId::Video);
-    vidQuadH = spatial_.activeHeightM(WindowId::Video);
-  }
   if (useDirect) {
     const float vw = static_cast<float>(std::max(1, directVideoW_.load(std::memory_order_acquire)));
     const float vh = static_cast<float>(std::max(1, directVideoH_.load(std::memory_order_acquire)));
@@ -1310,14 +1341,8 @@ void XrApp::renderFrame() {
 
   XrCompositionLayerQuad settingsQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
   settingsQuad.next = hasImageLayout_ ? &settingsLayout : nullptr;
-  bool showSettings = false;
-  {
-    std::lock_guard<std::mutex> lk(cmdMu_);
-    showSettings = spatial_.isWindowVisible(WindowId::Settings);
-    settingsQuad.pose = toXrPose(spatial_.activePose(WindowId::Settings));
-    settingsQuad.size = {spatial_.activeWidthM(WindowId::Settings),
-                         spatial_.activeHeightM(WindowId::Settings)};
-  }
+  settingsQuad.pose = toXrPose(settingsPose);
+  settingsQuad.size = {settingsW, settingsH};
   if (fs.shouldRender == XR_TRUE && settingsSwapchain_ != XR_NULL_HANDLE && showSettings) {
     settingsQuad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
     settingsQuad.space = goggles ? viewSpace_ : localSpace_;

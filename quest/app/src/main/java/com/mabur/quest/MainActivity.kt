@@ -8,7 +8,9 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -515,8 +517,13 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
             pushQuestStateToUi()
             try {
                 val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                } else {
+                    mpm.createScreenCaptureIntent()
+                }
                 @Suppress("DEPRECATION")
-                startActivityForResult(mpm.createScreenCaptureIntent(), REQ_QUEST_REC)
+                startActivityForResult(captureIntent, REQ_QUEST_REC)
             } catch (e: Exception) {
                 questRecStarting = false
                 questRecError = "Quest recording unavailable: ${e.message}"

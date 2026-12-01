@@ -102,6 +102,7 @@ class XrApp {
   SpatialState spatial_;
   std::mutex cmdMu_;
   bool pendingRecenter_ = false;
+  XrTime pendingRecenterAfterTime_ = 0;
   bool spatialDirty_ = true;
 
   std::thread thread_;

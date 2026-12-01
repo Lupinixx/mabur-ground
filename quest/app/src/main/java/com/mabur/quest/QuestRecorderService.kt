@@ -108,7 +108,7 @@ class QuestRecorderService : Service() {
     private fun buildNotification(): Notification {
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("MaburXR Quest Recording")
-            .setContentText("Recording headset view to Movies/MaburXR")
+            .setContentText("Recording headset view to Oculus/VideoShots/MaburXR")
             .setSmallIcon(android.R.drawable.presence_video_online)
             .setOngoing(true)
             .build()
@@ -155,7 +155,7 @@ class QuestRecorderService : Service() {
                 val uri = store.createMediaStoreEntry(fileName)
                     ?: throw IllegalStateException("Failed to create MediaStore MP4 entry")
                 outputUri = uri
-                val pfd = contentResolver.openFileDescriptor(uri, "rw")
+                val pfd = store.openParcelFileDescriptor(uri)
                     ?: throw IllegalStateException("Failed to open output file descriptor")
                 outputPfd = pfd
 

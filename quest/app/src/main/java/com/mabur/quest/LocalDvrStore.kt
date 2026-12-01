@@ -3,6 +3,7 @@ package com.mabur.quest
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -12,12 +13,20 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
 class LocalDvrStore(private val context: Context) {
     companion object {
-        const val PUBLIC_SUBDIR = "MaburXR"
+        const val PRIMARY_RELATIVE_DIR = "Oculus/VideoShots/MaburXR"
+        const val FALLBACK_RELATIVE_DIR = "Movies/MaburXR"
         private const val TAG = "mabur_dvr"
     }
+
+    @Volatile
+    private var activeRelativeDir: String = PRIMARY_RELATIVE_DIR
+
+    private fun primaryPublicDir(): File =
+        File(Environment.getExternalStorageDirectory(), PRIMARY_RELATIVE_DIR)
 
     private val stagingDir: File by lazy {
         val base = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
@@ -31,25 +40,71 @@ class LocalDvrStore(private val context: Context) {
 
     fun createMediaStoreEntry(name: String): Uri? {
         val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        insertMediaStore(safe, PRIMARY_RELATIVE_DIR)?.let { uri ->
+            activeRelativeDir = PRIMARY_RELATIVE_DIR
+            return uri
+        }
+        try {
+            val dir = primaryPublicDir()
+            if (dir.exists() || dir.mkdirs()) {
+                val directFile = File(dir, safe)
+                if (directFile.exists()) directFile.delete()
+                if (directFile.createNewFile() && directFile.canWrite()) {
+                    activeRelativeDir = PRIMARY_RELATIVE_DIR
+                    Log.i(TAG, "Using direct output path ${directFile.absolutePath}")
+                    return Uri.fromFile(directFile)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct file creation under $PRIMARY_RELATIVE_DIR failed for $safe: ${e.message}")
+        }
+        insertMediaStore(safe, FALLBACK_RELATIVE_DIR)?.let { uri ->
+            activeRelativeDir = FALLBACK_RELATIVE_DIR
+            Log.w(TAG, "Falling back to MediaStore $FALLBACK_RELATIVE_DIR for $safe")
+            return uri
+        }
+        return null
+    }
+
+    private fun insertMediaStore(safeName: String, relDir: String): Uri? {
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, safe)
+            put(MediaStore.Video.Media.DISPLAY_NAME, safeName)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/$PUBLIC_SUBDIR")
+            put(MediaStore.Video.Media.RELATIVE_PATH, relDir)
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
         return try {
             context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
         } catch (e: Exception) {
-            Log.e(TAG, "createMediaStoreEntry failed for $safe", e)
+            Log.w(TAG, "MediaStore insert failed for $relDir/$safeName: ${e.message}")
             null
         }
     }
 
     fun openParcelFileDescriptor(uri: Uri): ParcelFileDescriptor? {
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return null
+            return ParcelFileDescriptor.open(
+                File(path),
+                ParcelFileDescriptor.MODE_CREATE or
+                    ParcelFileDescriptor.MODE_READ_WRITE or
+                    ParcelFileDescriptor.MODE_TRUNCATE
+            )
+        }
         return context.contentResolver.openFileDescriptor(uri, "rw")
     }
 
     fun finishMediaStoreEntry(uri: Uri, commit: Boolean) {
+        if (uri.scheme == "file") {
+            val path = uri.path ?: return
+            val f = File(path)
+            if (commit) {
+                MediaScannerConnection.scanFile(context, arrayOf(f.absolutePath), arrayOf("video/mp4"), null)
+            } else if (f.exists()) {
+                f.delete()
+            }
+            return
+        }
         try {
             if (commit) {
                 val values = ContentValues().apply {
@@ -69,14 +124,19 @@ class LocalDvrStore(private val context: Context) {
         if (!src.exists() || src.length() == 0L) return null
         val uri = createMediaStoreEntry(src.name) ?: return null
         return try {
-            val out = context.contentResolver.openOutputStream(uri)
-                ?: throw IllegalStateException("openOutputStream returned null")
+            val out = if (uri.scheme == "file") {
+                val path = uri.path ?: throw IllegalStateException("file URI missing path")
+                FileOutputStream(File(path))
+            } else {
+                context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("openOutputStream returned null")
+            }
             out.use { dst ->
                 src.inputStream().use { input -> input.copyTo(dst, 256 * 1024) }
             }
             finishMediaStoreEntry(uri, true)
             src.delete()
-            Log.i(TAG, "Published ${src.name} to Movies/$PUBLIC_SUBDIR")
+            Log.i(TAG, "Published ${src.name} to $activeRelativeDir")
             uri
         } catch (e: Exception) {
             Log.e(TAG, "publishToGallery failed for ${src.name}", e)
@@ -87,9 +147,12 @@ class LocalDvrStore(private val context: Context) {
 
     fun displayPath(name: String): String {
         val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        if (findMediaStoreId(safe) != null) {
-            return "${Environment.DIRECTORY_MOVIES}/$PUBLIC_SUBDIR/$safe"
+        findMediaStoreMatch(safe)?.let { (_, relPath) ->
+            val dir = relPath.trimEnd('/')
+            return if (dir.isNotEmpty()) "$dir/$safe" else "$PRIMARY_RELATIVE_DIR/$safe"
         }
+        val direct = File(primaryPublicDir(), safe)
+        if (direct.exists()) return direct.absolutePath
         return fileFor(safe).absolutePath
     }
 
@@ -97,8 +160,9 @@ class LocalDvrStore(private val context: Context) {
         val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val f = fileFor(safe)
         if (f.exists()) f.delete()
-        val id = findMediaStoreId(safe)
-        if (id != null) {
+        val direct = File(primaryPublicDir(), safe)
+        if (direct.exists()) direct.delete()
+        findMediaStoreMatch(safe)?.let { (id, _) ->
             try {
                 val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                 context.contentResolver.delete(uri, null, null)
@@ -118,8 +182,8 @@ class LocalDvrStore(private val context: Context) {
                 MediaStore.Video.Media.SIZE,
                 MediaStore.Video.Media.DATE_MODIFIED
             )
-            val sel = "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?"
-            val args = arrayOf("${Environment.DIRECTORY_MOVIES}/$PUBLIC_SUBDIR%")
+            val sel = "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?"
+            val args = arrayOf("$PRIMARY_RELATIVE_DIR%", "$FALLBACK_RELATIVE_DIR%")
             context.contentResolver.query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 projection,
@@ -142,6 +206,12 @@ class LocalDvrStore(private val context: Context) {
             Log.e(TAG, "query MediaStore failed", e)
         }
 
+        primaryPublicDir().listFiles { f -> f.isFile && f.name.endsWith(".mp4") }?.forEach { f ->
+            if (!byName.containsKey(f.name) && f.length() > 0L) {
+                byName[f.name] = Pair(f.length(), f.lastModified() / 1000L)
+            }
+        }
+
         stagingDir.listFiles { f -> f.isFile && f.name.endsWith(".mp4") }?.forEach { f ->
             if (!byName.containsKey(f.name)) {
                 byName[f.name] = Pair(f.length(), f.lastModified() / 1000L)
@@ -159,7 +229,7 @@ class LocalDvrStore(private val context: Context) {
         val statPath = Environment.getExternalStorageDirectory()?.absolutePath ?: stagingDir.absolutePath
         val stat = StatFs(statPath)
         val freeBytes = stat.availableBytes
-        val storage = "${formatBytes(used)} used · ${formatBytes(freeBytes)} free · Movies/$PUBLIC_SUBDIR"
+        val storage = "${formatBytes(used)} used · ${formatBytes(freeBytes)} free · $activeRelativeDir"
         val warn = if (freeBytes < (1L shl 30)) {
             "Low device storage: ~${freeBytes / (1024 * 1024)} MB free"
         } else {
@@ -173,11 +243,14 @@ class LocalDvrStore(private val context: Context) {
             .toString()
     }
 
-    private fun findMediaStoreId(safeName: String): Long? {
+    private fun findMediaStoreMatch(safeName: String): Pair<Long, String>? {
         return try {
-            val projection = arrayOf(MediaStore.Video.Media._ID)
-            val sel = "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ? AND ${MediaStore.Video.Media.DISPLAY_NAME} = ?"
-            val args = arrayOf("${Environment.DIRECTORY_MOVIES}/$PUBLIC_SUBDIR%", safeName)
+            val projection = arrayOf(
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.RELATIVE_PATH
+            )
+            val sel = "(${MediaStore.Video.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?) AND ${MediaStore.Video.Media.DISPLAY_NAME} = ?"
+            val args = arrayOf("$PRIMARY_RELATIVE_DIR%", "$FALLBACK_RELATIVE_DIR%", safeName)
             context.contentResolver.query(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 projection,
@@ -185,7 +258,13 @@ class LocalDvrStore(private val context: Context) {
                 args,
                 null
             )?.use { c ->
-                if (c.moveToFirst()) c.getLong(0) else null
+                if (c.moveToFirst()) {
+                    val id = c.getLong(0)
+                    val rel = c.getString(1) ?: PRIMARY_RELATIVE_DIR
+                    Pair(id, rel)
+                } else {
+                    null
+                }
             }
         } catch (_: Exception) {
             null

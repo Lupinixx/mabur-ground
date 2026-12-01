@@ -112,11 +112,13 @@ rate matching.
   Link Stats bar + `● REC` + `colortrans`), raw H.265 fMP4 capture via
   `AsyncDvr` (`Raw H.265`, with `RawDvr::set_next_sink` resolution rolling), and
   headset POV recording via **Passthrough record** (`QuestRecorderService` /
-  `MediaProjection`), all saved to `Movies/MaburXR`.
+  `MediaProjection`), all saved to `Oculus/VideoShots/MaburXR` (with automatic
+  fallback to `Movies/MaburXR` if Scoped Storage restricts `Oculus/`).
 - **DVR autostart (`dvr.autostart`)**: On the SBC, DVR can start automatically as soon as video
   arrives; MaburXR starts DVR on button press (`Start DVR`).
 - **In-headset playback, export & disk headroom warning**: `LocalDvrStore`
-  exports completed `.mp4` files to `Movies/MaburXR` (visible in Quest Gallery)
+  exports completed `.mp4` files to `Oculus/VideoShots/MaburXR` (with `Movies/MaburXR`
+  fallback, visible in Quest Gallery)
   and shows storage headroom warnings in the Recordings list, while tapping an
   item copies its location instead of opening an in-app player.
 

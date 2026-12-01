@@ -13,7 +13,7 @@
   import OtaPanel from './OtaPanel.svelte';
   import QuestSidepane from './QuestSidepane.svelte';
   import { ui, saveMode, reloadToConfig, relaySavedAtLoad } from '../lib/ui.svelte.js';
-  import { isQuestHost, defaultQuestState, createQuestController } from '../lib/quest_bridge.js';
+  import { isQuestHost, defaultQuestState, createQuestController, clampGogglesFov, QUEST_DEFAULT_FOV_DEG } from '../lib/quest_bridge.js';
   import { defaultCalState, formatCalReport } from '../lib/cal_view.mjs';
   import {
     defaultOtaState,
@@ -69,13 +69,27 @@
     } catch {}
     return 'fpv';
   }
+  function loadGogglesFovDeg() {
+    try {
+      const v = localStorage.getItem('mabur.quest.gogglesFovDeg');
+      return v === null ? QUEST_DEFAULT_FOV_DEG : clampGogglesFov(v);
+    } catch {}
+    return QUEST_DEFAULT_FOV_DEG;
+  }
   const initLinkStatsMode = loadLinkStatsMode();
   let quest = $state({
     ...defaultQuestState(),
     dvrBurnOsd: loadBoolPref('mabur.quest.dvrBurnOsd', true),
     linkStatsOnFpv: initLinkStatsMode === 'fpv',
     linkStatsFloating: initLinkStatsMode === 'window',
+    gogglesFovDeg: loadGogglesFovDeg(),
   });
+  function setGogglesFov(deg) {
+    const next = clampGogglesFov(deg);
+    try { localStorage.setItem('mabur.quest.gogglesFovDeg', String(next)); } catch {}
+    quest = { ...quest, gogglesFovDeg: next };
+    questCtl.setGogglesFov(next);
+  }
   function setDvrBurnOsd(on) {
     const next = Boolean(on);
     saveBoolPref('mabur.quest.dvrBurnOsd', next);
@@ -625,6 +639,7 @@
       questCtl.setOsdFont(ui.cfg.osdFont);
       questCtl.setPhaseLock(ui.cfg.phaseLock);
       setLinkStatsMode(quest.linkStatsFloating ? 'window' : (quest.linkStatsOnFpv !== false ? 'fpv' : 'off'));
+      questCtl.setGogglesFov(quest.gogglesFovDeg);
       questCtl.requestState();
       refreshRecordings();
       refresh();
@@ -673,7 +688,7 @@
     {quest}
     onFpvGoggles={(on) => questCtl.setFpvGoggles(on)}
     onScreenWidth={(m) => questCtl.setScreenWidth(m)}
-    onGogglesFov={(d) => questCtl.setGogglesFov(d)}
+    onGogglesFov={setGogglesFov}
     onGogglesSettingsVisible={(v) => questCtl.setGogglesSettingsVisible(v)}
     onHandTracking={(on) => questCtl.setHandTracking(on)}
     onDisableHandsWhenArmed={(on) => questCtl.setDisableHandsWhenArmed(on)}

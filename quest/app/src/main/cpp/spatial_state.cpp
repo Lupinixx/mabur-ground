@@ -91,12 +91,19 @@ SpatialState::SpatialState() {
   updateGogglesLayout();
 }
 
-void SpatialState::setFpvGogglesMode(bool /*enabled*/) {
-  fpvGoggles_ = false;
+void SpatialState::setFpvGogglesMode(bool enabled) {
+  if (fpvGoggles_ == enabled) return;
+  fpvGoggles_ = enabled;
+  activeDrag_ = DragState{};
+  activeGrabWin_ = WindowId::None;
+  if (fpvGoggles_) {
+    updateGogglesLayout();
+  }
 }
 
 void SpatialState::setScreenWidth(float widthM) {
   win_[0].widthM = clampf(widthM, kMinScreenWidthM, kMaxScreenWidthM);
+  updateGogglesLayout();
 }
 
 void SpatialState::setGogglesFovDeg(float fovDeg) {
@@ -145,16 +152,21 @@ void SpatialState::updateGogglesLayout() {
   // so its horizontal angular span matches gogglesFovDeg_.
   const float distM = 1.50f;
   const float halfRad = (gogglesFovDeg_ * 0.5f) * (3.14159265f / 180.f);
-  const float widthM = 2.f * distM * std::tan(halfRad);
+  const float vidW = 2.f * distM * std::tan(halfRad);
+  const float vidH = vidW / win_[0].aspect;
   win_[0].gogglesPose = Pose{{0.f, 0.f, -distM}, {0.f, 0.f, 0.f, 1.f}};
-  // Store goggles-mode screen size temporarily? Keep world widthM untouched; compute goggles
-  // width dynamically in activeWidthM().
-  (void)widthM;
 
-  // Settings sidepane sits to the right of the FPV screen in view space, slightly angled inward.
-  const float screenHalfW = activeWidthM(WindowId::Video) * 0.5f;
-  const float panelX = screenHalfW + 0.34f;
+  // Settings sidepane (kept off-screen/hidden while FPV Focus mode is active).
+  const float panelX = vidW * 0.5f + 0.34f;
   win_[1].gogglesPose = Pose{{panelX, 0.f, -distM + 0.12f}, quatFromYawPitch(-0.28f, 0.f)};
+
+  // Floating Link Stats bar stays centered directly beneath the FPV screen in VIEW space.
+  const float statsRatio = clampf(win_[2].widthM / std::max(0.5f, win_[0].widthM), 0.45f, 0.95f);
+  const float statsW = vidW * statsRatio;
+  const float statsH = statsW / win_[2].aspect;
+  const float statsGapM = 0.045f;
+  const float statsY = -(vidH * 0.5f + statsGapM + statsH * 0.5f);
+  win_[2].gogglesPose = Pose{{0.f, statsY, -distM}, {0.f, 0.f, 0.f, 1.f}};
 }
 
 void SpatialState::ensureInitialized(const Pose& headPose) {
@@ -195,6 +207,11 @@ float SpatialState::activeWidthM(WindowId id) const {
   if (fpvGoggles_ && id == WindowId::Settings) {
     return 0.42f;
   }
+  if (fpvGoggles_ && id == WindowId::Stats) {
+    const float vidW = activeWidthM(WindowId::Video);
+    const float ratio = clampf(win_[2].widthM / std::max(0.5f, win_[0].widthM), 0.45f, 0.95f);
+    return vidW * ratio;
+  }
   return win_[static_cast<int>(id)].widthM;
 }
 
@@ -204,8 +221,8 @@ float SpatialState::activeHeightM(WindowId id) const {
 
 bool SpatialState::isWindowVisible(WindowId id) const {
   if (id == WindowId::Video) return true;
-  if (id == WindowId::Settings) return !fpvGoggles_ || settingsVisibleInGoggles_;
-  if (id == WindowId::Stats) return linkStatsFloating_ && !fpvGoggles_;
+  if (id == WindowId::Settings) return !fpvGoggles_;
+  if (id == WindowId::Stats) return linkStatsFloating_;
   return false;
 }
 
@@ -331,95 +348,19 @@ std::vector<UiPointerEvent> SpatialState::update(
   resizeHoveredWin_ = WindowId::None;
 
   if (fpvGoggles_) {
-    // FPV Goggles mode: hand tracking is completely disabled; only controller rays work.
+    // FPV Focus mode: settings hidden, hands and controller rays disabled.
+    // Exit is triggered by pressing B on the right controller or system view recenter
+    // (XrEventDataReferenceSpaceChangePending).
+    cancelAllInteractions(events);
+    const bool bEdgeDown = controllers[1].toggleSettingsPressed && !prevToggleBtn_[1];
     for (int i = 0; i < 2; ++i) {
-      if (poke_[i].touching) {
-        events.push_back({UiAction::Up, poke_[i].lastU, poke_[i].lastV, 0.f});
-        poke_[i].touching = false;
-      }
-      if (handUi_[i].down) {
-        events.push_back({UiAction::Up, handUi_[i].lastU, handUi_[i].lastV, 0.f});
-        handUi_[i].down = false;
-      }
-      prevHandPinch_[i] = false;
+      prevCtrlTrigger_[i] = controllers[i].tracked && controllers[i].triggerPressed;
+      prevCtrlSqueeze_[i] = controllers[i].tracked && controllers[i].squeezePressed;
+      prevToggleBtn_[i] = controllers[i].toggleSettingsPressed;
     }
-
-    // Controller B/Y button toggles the head-locked settings sidepane.
-    bool anyExitHold = false;
-    for (int i = 0; i < 2; ++i) {
-      const auto& c = controllers[i];
-      const bool toggleEdge = c.tracked && c.toggleSettingsPressed && !prevToggleBtn_[i];
-      prevToggleBtn_[i] = c.tracked && c.toggleSettingsPressed;
-      if (toggleEdge) {
-        settingsVisibleInGoggles_ = !settingsVisibleInGoggles_;
-        if (!settingsVisibleInGoggles_ && ctrlUi_[i].down) {
-          events.push_back({UiAction::Up, ctrlUi_[i].lastU, ctrlUi_[i].lastV, 0.f});
-          ctrlUi_[i].down = false;
-        }
-      }
-      if (c.tracked && c.exitGogglesHeld) anyExitHold = true;
-    }
-    if (anyExitHold) {
-      gogglesExitHoldSec_ += dtSec;
-      if (gogglesExitHoldSec_ >= 1.2f) {
-        gogglesExitHoldSec_ = 0.f;
-        setFpvGogglesMode(false);
-        return events;
-      }
-    } else {
-      gogglesExitHoldSec_ = 0.f;
-    }
-
-    if (settingsVisibleInGoggles_) {
-      const Pose p = activePose(WindowId::Settings);
-      const float pw = activeWidthM(WindowId::Settings);
-      const float ph = activeHeightM(WindowId::Settings);
-      for (int i = 0; i < 2; ++i) {
-        const auto& c = controllers[i];
-        const bool trigEdgeDown = c.tracked && c.triggerPressed && !prevCtrlTrigger_[i];
-        const bool trigEdgeUp = (!c.tracked || !c.triggerPressed) && prevCtrlTrigger_[i];
-        prevCtrlTrigger_[i] = c.tracked && c.triggerPressed;
-        if (!c.tracked) {
-          if (ctrlUi_[i].down) {
-            events.push_back({UiAction::Up, ctrlUi_[i].lastU, ctrlUi_[i].lastV, 0.f});
-            ctrlUi_[i].down = false;
-          }
-          continue;
-        }
-        float t = 0.f, u = 0.f, v = 0.f;
-        const bool hit = hitWindowPanel(WindowId::Settings, p, pw, ph, c.aimRay, t, u, v);
-        controllerRays_[i] = {
-            true,
-            c.aimRay.origin,
-            c.aimRay.origin + c.aimRay.dir * (hit ? t : 1.8f),
-            hit,
-            c.triggerPressed,
-            hit,
-            p,
-            c.triggerPressed ? 1.f : 0.f,
-            c.aimRay.origin,
-            c.aimRay.dir,
-        };
-        if (hit) {
-          ctrlUi_[i].lastU = u;
-          ctrlUi_[i].lastV = v;
-          if (trigEdgeDown) {
-            ctrlUi_[i].down = true;
-            events.push_back({UiAction::Down, u, v, 0.f});
-          } else if (ctrlUi_[i].down && c.triggerPressed) {
-            events.push_back({UiAction::Move, u, v, 0.f});
-          } else if (!ctrlUi_[i].down) {
-            events.push_back({UiAction::Hover, u, v, 0.f});
-          }
-          if (std::fabs(c.thumbY) > 0.15f) {
-            events.push_back({UiAction::Scroll, u, v, c.thumbY * dtSec * 6.0f});
-          }
-        }
-        if (trigEdgeUp && ctrlUi_[i].down) {
-          events.push_back({UiAction::Up, ctrlUi_[i].lastU, ctrlUi_[i].lastV, 0.f});
-          ctrlUi_[i].down = false;
-        }
-      }
+    if (bEdgeDown) {
+      setFpvGogglesMode(false);
+      recenter(headPose);
     }
     return events;
   }
@@ -1034,7 +975,7 @@ std::vector<UiPointerEvent> SpatialState::update(
     const bool gripDown = c.tracked && c.squeezePressed && !prevCtrlSqueeze_[i];
     prevCtrlTrigger_[i] = c.tracked && c.triggerPressed;
     prevCtrlSqueeze_[i] = c.tracked && c.squeezePressed;
-    prevToggleBtn_[i] = c.tracked && c.toggleSettingsPressed;
+    prevToggleBtn_[i] = c.toggleSettingsPressed;
 
     if (!c.tracked) {
       if (ctrlUi_[i].down) {

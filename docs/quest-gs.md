@@ -51,21 +51,22 @@ Touch controllers**:
   on disarm or disconnect. A manual **Hand tracking** On/Off toggle is also
   provided.
 
-### FPV Goggles mode
+### FPV Focus mode
 
-Flipping **FPV Goggles Mode** in the sidepane header (or Config → Quest Spatial
-Display):
+Tapping **FPV Focus** in the sidepane header (or **Enter FPV Focus** in Config → Quest Spatial Display):
 
 - Pauses `XR_FB_passthrough` and sets `XR_ENVIRONMENT_BLEND_MODE_OPAQUE` for a
-  pure black (`#000000`) surround, skipping stereo eye swapchain renders when
-  controller rays are idle.
-- Moves both the Video Screen and Settings Sidepane into `VIEW` space so they
-  stay head-locked at the configured FOV (`35°`–`95°`, default `62°`). World
-  poses from Passthrough mode are preserved and restored when switching back.
-- Disables hand tracking polling, rendering, fingertip poke, and pinch grab.
-- Restricts input to **Quest controller aim rays/pointers** only. Pressing
-  **B** or **Y** toggles the head-locked Settings Sidepane on/off while flying;
-  holding **Y** for `1.2 s` exits FPV Goggles mode back to Passthrough.
+  pure black (`#000000`) surround, hiding the Settings Sidepane and disabling
+  hands and controller rays so stereo eye projection rendering is skipped.
+- Locks the Video Screen in `VIEW` space aligned with the headset orientation
+  at the configured FOV (`35°`–`95°`, default `62°`).
+- Keeps Link Stats visible according to your chosen **Link stats** mode: if
+  **FPV feed** is selected, the two-row HUD bar stays overlaid on the FPV quad;
+  if **Separate screen** is selected, the floating stats quad stays head-locked
+  directly beneath the FPV screen in `VIEW` space.
+- Exits back to Passthrough mode (restoring and recentering your world-anchored
+  windows) when you press **B** on the right controller or reset/recenter your
+  view in Horizon OS (`XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING`).
 
 ## Radio sources
 

@@ -3,7 +3,15 @@
   import RecDot from './RecDot.svelte';
   import StatsGroups from './StatsGroups.svelte';
   import DebugTables from './DebugTables.svelte';
-  import { clampScreenWidth, QUEST_MIN_SCREEN_M, QUEST_MAX_SCREEN_M } from '../lib/quest_bridge.js';
+  import {
+    clampScreenWidth,
+    clampGogglesFov,
+    QUEST_MIN_SCREEN_M,
+    QUEST_MAX_SCREEN_M,
+    QUEST_MIN_FOV_DEG,
+    QUEST_MAX_FOV_DEG,
+    QUEST_DEFAULT_FOV_DEG,
+  } from '../lib/quest_bridge.js';
 
   let {
     tab, onTab,
@@ -18,7 +26,9 @@
     questRecOn = false, questRecStarting = false, questRecLabel = 'Passthrough record', questRecError = null, onQuestRec = () => {},
     v, spark, groups, onCopy = () => {}, copyMsg = '',
     quest = {},
+    onFpvGoggles = () => {},
     onScreenWidth = () => {},
+    onGogglesFov = () => {},
     onHandTracking = () => {},
     onDisableHandsWhenArmed = () => {},
     linkStatsMode = 'fpv',
@@ -73,6 +83,11 @@
         <span class="dot" class:on={tag.on}></span>{tag.label}
       </span>
       <span class="tag tag-neutral num" style="padding:2px 7px;font-size:11px">CH {chLine}</span>
+      <button type="button" class="btn btn-secondary qfocus-btn"
+        onclick={() => onFpvGoggles(true)}
+        title="Hide tablet, turn off passthrough, and lock FPV screen to headset view (press B or recenter view to exit)">
+        <Icon name="corners-out" size="13px" />FPV Focus
+      </button>
     </div>
 
     {#if quest.droneArmed && quest.disableHandsWhenArmed !== false}
@@ -213,6 +228,30 @@
           </div>
 
           <div class="field">
+            <span class="fieldlabel">FPV Focus mode</span>
+            <button type="button" class="btn btn-primary qfocus-enter-btn"
+              onclick={() => onFpvGoggles(true)}>
+              <Icon name="corners-out" size="15px" />Enter FPV Focus
+            </button>
+            <div class="qrange-hdr" style="margin-top:6px">
+              <label for="q-focus-fov">FPV Focus FOV</label>
+              <span class="num dim4">{Math.round(Number(quest.gogglesFovDeg ?? QUEST_DEFAULT_FOV_DEG))}°</span>
+            </div>
+            <div class="qstepper">
+              <button type="button" class="btn btn-secondary qstep-btn"
+                onclick={() => onGogglesFov(clampGogglesFov((quest.gogglesFovDeg ?? QUEST_DEFAULT_FOV_DEG) - 2))}>−</button>
+              <input id="q-focus-fov" type="range" min={QUEST_MIN_FOV_DEG} max={QUEST_MAX_FOV_DEG} step="1"
+                value={quest.gogglesFovDeg ?? QUEST_DEFAULT_FOV_DEG}
+                oninput={(e) => onGogglesFov(clampGogglesFov(e.currentTarget.value))} />
+              <button type="button" class="btn btn-secondary qstep-btn"
+                onclick={() => onGogglesFov(clampGogglesFov((quest.gogglesFovDeg ?? QUEST_DEFAULT_FOV_DEG) + 2))}>+</button>
+            </div>
+            <div class="hint">
+              Hides the settings tablet, turns off passthrough, and locks the FPV screen (and Link Stats if enabled) to your headset view. Press B on the right controller or reset/recenter view (hold Meta/Oculus button or hand recenter gesture) to exit.
+            </div>
+          </div>
+
+          <div class="field">
             <span class="fieldlabel">Hand tracking</span>
             <div class="seg" role="radiogroup">
               <label class="seg-opt qseg"><input type="radio" name="q-ht-en" checked={quest.handTrackingEnabled !== false}
@@ -264,7 +303,7 @@
             </div>
             <div class="hint">
               {dvrBurnOsd
-                ? 'Encodes decoded FPV video + MSP OSD + link stats + colour correction to MP4 in Movies/MaburXR.'
+                ? 'Encodes decoded FPV video + MSP OSD + link stats + colour correction to MP4 in Oculus/VideoShots/MaburXR.'
                 : 'Saves the untouched raw drone H.265 stream to MP4 without OSD overlays.'}
             </div>
           </div>
@@ -316,6 +355,8 @@
   }
   .qhdr { padding: 8px 12px 7px; display: flex; flex-direction: column; gap: 5px; flex: none; }
   .qbrand { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .qfocus-btn { margin-left: auto; min-height: 26px !important; padding: 2px 8px; font-size: 11px; gap: 4px; flex: none; }
+  .qfocus-enter-btn { width: 100%; font-size: 12px; gap: 6px; }
   .qlogo { width: 20px; height: 20px; border-radius: 5px; flex: none; display: block; }
   .dot { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--color-neutral-400); }
   .dot.on { background: var(--color-accent-300); border-color: var(--color-accent-300); }
