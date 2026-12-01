@@ -14,7 +14,9 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -38,6 +40,10 @@ class SettingsPanelView(
         fun paramRefresh()
         fun calStart(tokensCsv: String)
         fun calAbort()
+        fun otaCheck(channel: String, board: String, currentVersion: String)
+        fun otaStart(binaryUrl: String, sha256Url: String, targetVersion: String)
+        fun otaCancel()
+        fun otaRefreshIdent()
         fun setColortrans(on: Boolean)
         fun setOsdFont(id: String)
         fun setPhaseLock(on: Boolean)
@@ -117,6 +123,17 @@ class SettingsPanelView(
                         Log.i("mabur_ui", "onPageFinished $url")
                         pageReady = true
                         host.requestState()
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
+                        val msg = "${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})"
+                        when (cm.messageLevel()) {
+                            ConsoleMessage.MessageLevel.ERROR -> Log.e("mabur_js", msg)
+                            ConsoleMessage.MessageLevel.WARNING -> Log.w("mabur_js", msg)
+                            else -> Log.i("mabur_js", msg)
+                        }
+                        return true
                     }
                 }
                 addJavascriptInterface(JsBridge(host), "MaburQuest")
@@ -285,6 +302,19 @@ class SettingsPanelView(
         @JavascriptInterface fun paramRefresh() = h.paramRefresh()
         @JavascriptInterface fun calStart(tokensCsv: String) = h.calStart(tokensCsv)
         @JavascriptInterface fun calAbort() = h.calAbort()
+        @JavascriptInterface fun otaCheck(channel: String, board: String, currentVersion: String) {
+            Log.i("mabur_ota", "js otaCheck(channel=$channel, board=$board, ver=$currentVersion)")
+            h.otaCheck(channel, board, currentVersion)
+        }
+        @JavascriptInterface fun otaStart(binaryUrl: String, sha256Url: String, targetVersion: String) {
+            Log.i("mabur_ota", "js otaStart(ver=$targetVersion, url=$binaryUrl)")
+            h.otaStart(binaryUrl, sha256Url, targetVersion)
+        }
+        @JavascriptInterface fun otaCancel() {
+            Log.i("mabur_ota", "js otaCancel()")
+            h.otaCancel()
+        }
+        @JavascriptInterface fun otaRefreshIdent() = h.otaRefreshIdent()
         @JavascriptInterface fun setColortrans(on: Boolean) = h.setColortrans(on)
         @JavascriptInterface fun setOsdFont(id: String) = h.setOsdFont(id)
         @JavascriptInterface fun setPhaseLock(on: Boolean) = h.setPhaseLock(on)

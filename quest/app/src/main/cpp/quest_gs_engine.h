@@ -40,6 +40,7 @@ class QuestGsEngine {
     std::function<void(const std::string& json)> onStats;
     std::function<void(const std::string& json)> onParams;
     std::function<void(const std::string& json)> onCalState;
+    std::function<void(const std::string& json)> onOtaState;
     std::function<void(int ch)> onChannel;
     std::function<void(const std::string& err)> onError;
     std::function<void(const std::string& state, const std::string& mode, int ch, int w)> onSessionState;
@@ -78,6 +79,10 @@ class QuestGsEngine {
   void paramSet(const std::string& id, const std::string& text);
   void calStart(const std::vector<std::string>& tokens);
   void calAbort();
+  void otaStart(const std::string& filePath, const std::string& sha256Hex,
+                const std::string& targetVersion);
+  void otaCancel();
+  void otaRefreshIdent();
   void updateVideoMetrics(const VideoMetricsSnapshot& m);
   void onDecodedFrame(uint32_t ptsUs, double marginUs, double periodUs, uint64_t nowUs,
                       bool discont);
@@ -117,6 +122,14 @@ class QuestGsEngine {
   bool calStartPending_ = false;
   std::vector<std::string> calStartTokens_;
   bool calAbortPending_ = false;
+
+  std::mutex otaMu_;
+  bool otaStartPending_ = false;
+  bool otaCancelPending_ = false;
+  bool otaIdentRefreshPending_ = false;
+  std::string otaFilePath_;
+  std::string otaSha256Hex_;
+  std::string otaTargetVersion_;
 
   std::mutex metricsMu_;
   VideoMetricsSnapshot metrics_{};

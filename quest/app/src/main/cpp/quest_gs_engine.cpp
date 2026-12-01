@@ -25,6 +25,7 @@
 #include "cal_session.h"
 #include "cal_wiring.h"
 #include "config.h"
+#include "drone_ident.h"
 #include "hop_burst_gate.h"
 #include "json.hpp"
 #include "link_card.h"
@@ -35,9 +36,11 @@
 #include "mabur/link_key.h"
 #include "mabur/mav.h"
 #include "mabur/raw_dvr.h"
+#include "mabur/sha256.h"
 #include "radio_frontend.h"
 #include "relay_transport.h"
 #include "remote_card.h"
+#include "update_client.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "mabur_gs", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "mabur_gs", __VA_ARGS__)
@@ -464,6 +467,66 @@ std::string buildCalStateJson(bool connected, const std::string& modeStr, bool l
   return j.dump();
 }
 
+std::string formatOtaResultMessage(const std::string& result, const std::string& targetVersion) {
+  if (result == "committed") {
+    return targetVersion.empty() ? "Drone firmware updated" : ("Updated to " + targetVersion);
+  }
+  if (result == "rolled_back exited") return "Rolled back: the new build exited";
+  if (result == "rolled_back no_link") return "Rolled back: the new build never linked";
+  if (result == "rolled_back no_video") return "Rolled back: no video from the new build";
+  if (result == "refused bad_hash") return "Refused: the file arrived damaged";
+  if (result == "refused wrong_board") return "Refused: built for another board";
+  if (result == "refused bad_config") return "Refused: the drone's config does not load";
+  if (result == "refused busy") return "Refused: the drone is busy";
+  if (result == "refused no_file") return "Refused: the file did not arrive";
+  if (result.rfind("error ftp nak ", 0) == 0) {
+    return "Transfer refused by the drone (" + result.substr(14) + ")";
+  }
+  if (result.rfind("error ", 0) == 0) {
+    std::string m = result.substr(6);
+    if (!m.empty()) {
+      m[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(m[0])));
+    }
+    return m;
+  }
+  return result.empty() ? "The drone update stopped" : result;
+}
+
+std::string buildOtaStateJson(bool connected, const std::string& modeStr, bool linked,
+                              bool versionMismatch, std::optional<uint8_t> droneRcVersion,
+                              const std::optional<mabur::ota::Ident>& ident, bool identGaveUp,
+                              const std::string& otaState, const std::string& otaPhase,
+                              uint64_t sent, uint64_t total, int trialS, bool canCancel,
+                              const std::string& targetVersion, const std::string& message) {
+  nlohmann::json j;
+  j["connected"] = connected;
+  j["mode"] = modeStr;
+  j["linked"] = linked;
+  j["versionMismatch"] = versionMismatch;
+  j["ourRcVersion"] = static_cast<int>(mabur::rc::RC_VERSION);
+  j["droneRcVersion"] =
+      droneRcVersion ? nlohmann::json(static_cast<int>(*droneRcVersion)) : nlohmann::json(nullptr);
+  if (ident) {
+    j["ident"] = {
+        {"version", ident->version},
+        {"board", ident->board},
+        {"chip", ident->chip},
+    };
+  } else {
+    j["ident"] = nullptr;
+  }
+  j["identGaveUp"] = identGaveUp;
+  j["state"] = otaState;
+  j["phase"] = otaPhase;
+  j["sent"] = sent;
+  j["total"] = total;
+  j["trialS"] = trialS;
+  j["canCancel"] = canCancel;
+  j["targetVersion"] = targetVersion;
+  j["message"] = message;
+  return j.dump();
+}
+
 }  // namespace
 
 QuestGsEngine::QuestGsEngine(Callbacks cb) : cb_(std::move(cb)) {}
@@ -493,6 +556,15 @@ void QuestGsEngine::start(StartOpts opts) {
     calStartPending_ = false;
     calStartTokens_.clear();
     calAbortPending_ = false;
+  }
+  {
+    std::lock_guard<std::mutex> lk(otaMu_);
+    otaStartPending_ = false;
+    otaCancelPending_ = false;
+    otaIdentRefreshPending_ = false;
+    otaFilePath_.clear();
+    otaSha256Hex_.clear();
+    otaTargetVersion_.clear();
   }
   {
     std::lock_guard<std::mutex> lk(metricsMu_);
@@ -553,6 +625,39 @@ void QuestGsEngine::calAbort() {
   std::lock_guard<std::mutex> lk(calMu_);
   calStartPending_ = false;
   calAbortPending_ = true;
+}
+
+void QuestGsEngine::otaStart(const std::string& filePath, const std::string& sha256Hex,
+                             const std::string& targetVersion) {
+  LOGI("ota: otaStart(ver=%s, path=%s)", targetVersion.c_str(), filePath.c_str());
+  if (!running_.load(std::memory_order_acquire)) {
+    LOGE("ota: rejected otaStart because engine is not running");
+    if (cb_.onOtaState) {
+      cb_.onOtaState(buildOtaStateJson(false, "gs", false, false, std::nullopt, std::nullopt,
+                                       false, "error", "error", 0, 0, 0, false, targetVersion,
+                                       "Connect in Ground station mode first"));
+    }
+    return;
+  }
+  std::lock_guard<std::mutex> lk(otaMu_);
+  otaCancelPending_ = false;
+  otaFilePath_ = filePath;
+  otaSha256Hex_ = sha256Hex;
+  otaTargetVersion_ = targetVersion;
+  otaStartPending_ = true;
+}
+
+void QuestGsEngine::otaCancel() {
+  if (!running_.load(std::memory_order_acquire)) return;
+  std::lock_guard<std::mutex> lk(otaMu_);
+  otaStartPending_ = false;
+  otaCancelPending_ = true;
+}
+
+void QuestGsEngine::otaRefreshIdent() {
+  if (!running_.load(std::memory_order_acquire)) return;
+  std::lock_guard<std::mutex> lk(otaMu_);
+  otaIdentRefreshPending_ = true;
 }
 
 void QuestGsEngine::updateVideoMetrics(const VideoMetricsSnapshot& m) {
@@ -708,6 +813,7 @@ void QuestGsEngine::run(StartOpts opts) {
   const int vencModeIdx = mabur::cfgparam::find("VENC_MODE");
   int vencModeFps = 0;
   bool seenLowPower = false;
+  bool seenExplicitArm = false;
   bool lastArmed = false;
 
   std::optional<maburgs::CalLog> calLog;
@@ -722,6 +828,26 @@ void QuestGsEngine::run(StartOpts opts) {
     }
   }
   maburgs::CalSession* calSessionPtr = nullptr;
+  maburgs::DroneIdent droneIdent;
+  std::unique_ptr<maburgs::UpdateClient> updateClient;
+  maburgs::UpdateClient* updateClientPtr = nullptr;
+  std::string otaState = "idle";
+  std::string otaPhase = "idle";
+  std::string otaTarget;
+  std::string otaMessage;
+  bool otaEmittedOnce = false;
+  bool otaPrevLinked = false;
+  bool otaPrevMismatch = false;
+  int otaPrevDroneVer = -1;
+  std::string otaPrevIdentStr;
+  bool otaPrevIdentGaveUp = false;
+  std::string otaPrevState = "idle";
+  std::string otaPrevPhase = "idle";
+  int otaPrevTrialS = -1;
+  bool otaPrevCanCancel = false;
+  std::string otaPrevMsg;
+  uint64_t otaLastSendEmitUs = 0;
+  uint64_t otaPrevSent = 0;
 
   webgs::Io io;
   if (opts.mode == webgs::Mode::Gs) {
@@ -733,6 +859,8 @@ void QuestGsEngine::run(StartOpts opts) {
     };
     io.on_mav_inbound = [&](const uint8_t* b, size_t n, uint64_t rxMs) {
       if (calSessionPtr) maburgs::feed_cal_packet(*calSessionPtr, b, n, rxMs);
+      droneIdent.on_packet(b, n);
+      if (updateClientPtr) updateClientPtr->on_packet(b, n, rxMs);
     };
   }
   io.on_au = [&](webgs::Au&& a) {
@@ -790,6 +918,10 @@ void QuestGsEngine::run(StartOpts opts) {
       cb_.onCalState(buildCalStateJson(true, modeStr, false, std::nullopt,
                                        static_cast<uint8_t>(opts.width), calDefaults, nullptr,
                                        nowUs() / 1000, "", "", calLogs, 1.0));
+    }
+    if (cb_.onOtaState) {
+      cb_.onOtaState(buildOtaStateJson(true, modeStr, false, false, std::nullopt, std::nullopt,
+                                       false, "idle", "idle", 0, 0, 0, false, "", ""));
     }
   }
 
@@ -885,21 +1017,26 @@ void QuestGsEngine::run(StartOpts opts) {
       }
       if (doStart) {
         calLastError.clear();
+        if (updateClient != nullptr) {
+          calLastError = "Cannot calibrate while drone update is running";
+        }
         std::vector<mabur::cal::SweepSpec> sweeps;
-        if (startTokens.empty()) {
-          sweeps = calDefaults;
-        } else {
-          for (const auto& tok : startTokens) {
-            mabur::cal::SweepSpec spec;
-            if (!parseCalToken(tok, &spec)) {
-              calLastError = "bad sweep token: " + tok;
-              break;
+        if (calLastError.empty()) {
+          if (startTokens.empty()) {
+            sweeps = calDefaults;
+          } else {
+            for (const auto& tok : startTokens) {
+              mabur::cal::SweepSpec spec;
+              if (!parseCalToken(tok, &spec)) {
+                calLastError = "bad sweep token: " + tok;
+                break;
+              }
+              if (spec.bw == 40 && calWidth != 40) {
+                calLastError = "refused: effective width is " + std::to_string(calWidth) + " MHz";
+                break;
+              }
+              sweeps.push_back(spec);
             }
-            if (spec.bw == 40 && calWidth != 40) {
-              calLastError = "refused: effective width is " + std::to_string(calWidth) + " MHz";
-              break;
-            }
-            sweeps.push_back(spec);
           }
         }
         if (calLastError.empty()) {
@@ -984,6 +1121,193 @@ void QuestGsEngine::run(StartOpts opts) {
 
     g.tick(tNow);
 
+    if (opts.mode == webgs::Mode::Gs && g.vrx()) {
+      const bool mavLinked = g.vrx()->link_state() == maburgs::VrxState::SESSION;
+      const bool versionMismatch = g.vrx()->version_mismatch();
+      const auto droneRcVer = g.vrx()->drone_rc_version();
+      const mabur::rc::TagCtx mavCtx =
+          mavLinked ? g.vrx()->session_ctx()
+                    : versionMismatch ? g.vrx()->update_ctx() : mabur::rc::TagCtx{};
+
+      bool doRefreshIdent = false, doOtaCancel = false, doOtaStart = false;
+      std::string startFilePath, startShaHex, startTargetVer;
+      {
+        std::lock_guard<std::mutex> lk(otaMu_);
+        doRefreshIdent = otaIdentRefreshPending_;
+        otaIdentRefreshPending_ = false;
+        doOtaCancel = otaCancelPending_;
+        otaCancelPending_ = false;
+        doOtaStart = otaStartPending_;
+        otaStartPending_ = false;
+        if (doOtaStart) {
+          startFilePath = std::move(otaFilePath_);
+          startShaHex = std::move(otaSha256Hex_);
+          startTargetVer = std::move(otaTargetVersion_);
+          otaFilePath_.clear();
+          otaSha256Hex_.clear();
+          otaTargetVersion_.clear();
+        }
+      }
+
+      if (doRefreshIdent) {
+        droneIdent = maburgs::DroneIdent{};
+      }
+
+      bool pushedMav = false;
+      if (auto pkt = droneIdent.tick(mavCtx.vtx_nonce, nowMs)) {
+        g.mav_push_outbound(pkt->data(), pkt->size());
+        pushedMav = true;
+      }
+
+      if (doOtaCancel && updateClient) {
+        const auto phase = updateClient->progress().phase;
+        if (phase == maburgs::UpdateProgress::Phase::kOpen ||
+            phase == maburgs::UpdateProgress::Phase::kSend) {
+          updateClientPtr = nullptr;
+          updateClient.reset();
+          otaState = "cancelled";
+          otaPhase = "idle";
+          otaMessage = "Cancelled";
+        }
+      }
+
+      if (doOtaStart) {
+        if (updateClient != nullptr) {
+          otaState = "error";
+          otaPhase = "error";
+          otaMessage = "A drone update is already running";
+          LOGE("ota: start rejected (%s)", otaMessage.c_str());
+        } else if (calSession && (calSession->running() ||
+                                  calSession->state() == maburgs::CalSession::State::Picking)) {
+          otaState = "error";
+          otaPhase = "error";
+          otaMessage = "Cannot update while calibration is running";
+          LOGE("ota: start rejected (%s)", otaMessage.c_str());
+        } else if (!mavLinked && !versionMismatch) {
+          otaState = "error";
+          otaPhase = "error";
+          otaMessage = "No drone link or update lane available";
+          LOGE("ota: start rejected (%s)", otaMessage.c_str());
+        } else {
+          std::ifstream ifs(startFilePath, std::ios::binary);
+          std::vector<uint8_t> img((std::istreambuf_iterator<char>(ifs)),
+                                   std::istreambuf_iterator<char>());
+          const auto wantSha = mabur::sha256_from_hex(startShaHex.c_str());
+          if (!ifs.is_open() || img.empty() || !wantSha) {
+            otaState = "error";
+            otaPhase = "error";
+            otaMessage = img.empty() ? "Firmware image missing or empty" : "Invalid SHA-256 checksum";
+            LOGE("ota: start rejected (%s)", otaMessage.c_str());
+          } else {
+            mabur::Sha256Ctx shaCtx;
+            shaCtx.update(img.data(), img.size());
+            const mabur::Sha256 haveSha = shaCtx.final();
+            if (haveSha != *wantSha) {
+              otaState = "error";
+              otaPhase = "error";
+              otaMessage = "Firmware image checksum mismatch";
+              LOGE("ota: start rejected (%s)", otaMessage.c_str());
+            } else {
+              updateClient = std::make_unique<maburgs::UpdateClient>(std::move(img), haveSha);
+              updateClientPtr = updateClient.get();
+              otaState = "running";
+              otaPhase = "open";
+              otaTarget = startTargetVer;
+              otaMessage.clear();
+              LOGI("ota: starting drone update (%s, %llu bytes)",
+                   otaTarget.empty() ? "local" : otaTarget.c_str(),
+                   static_cast<unsigned long long>(updateClient->progress().total));
+            }
+          }
+        }
+      }
+
+      uint64_t otaSent = 0;
+      uint64_t otaTotal = 0;
+      int otaTrialS = 0;
+      bool otaCanCancel = false;
+      if (updateClient) {
+        for (const auto& p : updateClient->tick(nowMs)) {
+          g.mav_push_outbound(p.data(), p.size());
+          pushedMav = true;
+        }
+        const auto& pr = updateClient->progress();
+        otaSent = pr.sent;
+        otaTotal = pr.total;
+        otaTrialS = pr.trial_s;
+        switch (pr.phase) {
+          case maburgs::UpdateProgress::Phase::kOpen: otaPhase = "open"; break;
+          case maburgs::UpdateProgress::Phase::kSend: otaPhase = "send"; break;
+          case maburgs::UpdateProgress::Phase::kStart:
+            otaPhase = pr.installing ? "install" : "start";
+            break;
+          case maburgs::UpdateProgress::Phase::kTrial:
+            otaPhase = pr.installing ? "install" : "trial";
+            break;
+          case maburgs::UpdateProgress::Phase::kDone: otaPhase = "done"; break;
+        }
+        if (otaPhase != otaPrevPhase) {
+          LOGI("ota: phase=%s sent=%llu/%llu trial_s=%d", otaPhase.c_str(),
+               static_cast<unsigned long long>(otaSent),
+               static_cast<unsigned long long>(otaTotal), otaTrialS);
+        }
+        otaCanCancel = (pr.phase == maburgs::UpdateProgress::Phase::kOpen ||
+                        pr.phase == maburgs::UpdateProgress::Phase::kSend);
+        if (updateClient->done()) {
+          const bool ok = (pr.result == "committed");
+          otaState = ok ? "done" : "error";
+          otaPhase = ok ? "done" : "error";
+          otaMessage = formatOtaResultMessage(pr.result, otaTarget);
+          LOGI("ota: finished result=%s msg=%s", pr.result.c_str(), otaMessage.c_str());
+          updateClientPtr = nullptr;
+          updateClient.reset();
+          droneIdent = maburgs::DroneIdent{};
+        }
+      }
+
+      if (pushedMav) {
+        g.mav_flush();
+      }
+
+      const int droneVerInt = droneRcVer ? static_cast<int>(*droneRcVer) : -1;
+      const auto& curIdent = droneIdent.ident();
+      const std::string identStr =
+          curIdent ? (curIdent->version + "|" + curIdent->board + "|" + curIdent->chip)
+                   : std::string();
+      const bool identGaveUpNow = droneIdent.gave_up();
+      const bool otaSendProgressDue =
+          (otaPhase == "send" &&
+           ((otaTotal > 0 && otaSent == otaTotal && otaSent != otaPrevSent) ||
+            (otaSent != otaPrevSent && tNow - otaLastSendEmitUs >= 200'000)));
+      const bool otaChanged =
+          !otaEmittedOnce || mavLinked != otaPrevLinked || versionMismatch != otaPrevMismatch ||
+          droneVerInt != otaPrevDroneVer || identStr != otaPrevIdentStr ||
+          identGaveUpNow != otaPrevIdentGaveUp || otaState != otaPrevState ||
+          otaPhase != otaPrevPhase || otaTrialS != otaPrevTrialS ||
+          otaCanCancel != otaPrevCanCancel || otaMessage != otaPrevMsg;
+      if (otaChanged || otaSendProgressDue) {
+        otaEmittedOnce = true;
+        otaPrevLinked = mavLinked;
+        otaPrevMismatch = versionMismatch;
+        otaPrevDroneVer = droneVerInt;
+        otaPrevIdentStr = identStr;
+        otaPrevIdentGaveUp = identGaveUpNow;
+        otaPrevState = otaState;
+        otaPrevPhase = otaPhase;
+        otaPrevTrialS = otaTrialS;
+        otaPrevCanCancel = otaCanCancel;
+        otaPrevMsg = otaMessage;
+        otaPrevSent = otaSent;
+        otaLastSendEmitUs = tNow;
+        if (cb_.onOtaState) {
+          cb_.onOtaState(buildOtaStateJson(true, modeStr, mavLinked, versionMismatch, droneRcVer,
+                                           curIdent, identGaveUpNow, otaState, otaPhase, otaSent,
+                                           otaTotal, otaTrialS, otaCanCancel, otaTarget,
+                                           otaMessage));
+        }
+      }
+    }
+
     {
       bool refresh = false;
       std::vector<std::pair<std::string, std::string>> sets;
@@ -1039,26 +1363,37 @@ void QuestGsEngine::run(StartOpts opts) {
       }
     }
 
-    if (opts.mode == webgs::Mode::Gs && g.vrx() && tNow >= nextPhaseTickUs) {
+    if (tNow >= nextPhaseTickUs) {
       nextPhaseTickUs = tNow + 50'000;
       const webgs::Stats stNow = g.stats();
-      const auto lp = !stNow.drone_lp.has_value()
-                          ? maburplay::RateMatch::LowPower::kUnknown
-                          : (*stNow.drone_lp ? maburplay::RateMatch::LowPower::kYes
-                                             : maburplay::RateMatch::LowPower::kNo);
-      const int16_t off = phase.tick(tNow, displayHz_.load(std::memory_order_relaxed), lp,
-                                     phaseLock_.load(std::memory_order_relaxed));
-      g.vrx()->set_snr_off(off);
-      if (cb_.onSourceHz && vencModeFps == 0 && !stNow.drone_lp.value_or(false) &&
-          phase.src_hz() > 20.0 && std::abs(phase.src_hz() - lastReportedSrcHz) > 1.0) {
-        lastReportedSrcHz = phase.src_hz();
-        cb_.onSourceHz(static_cast<float>(lastReportedSrcHz));
+      if (opts.mode == webgs::Mode::Gs && g.vrx()) {
+        const auto lp = !stNow.drone_lp.has_value()
+                            ? maburplay::RateMatch::LowPower::kUnknown
+                            : (*stNow.drone_lp ? maburplay::RateMatch::LowPower::kYes
+                                               : maburplay::RateMatch::LowPower::kNo);
+        const int16_t off = phase.tick(tNow, displayHz_.load(std::memory_order_relaxed), lp,
+                                       phaseLock_.load(std::memory_order_relaxed));
+        g.vrx()->set_snr_off(off);
+        if (cb_.onSourceHz && vencModeFps == 0 && !stNow.drone_lp.value_or(false) &&
+            phase.src_hz() > 20.0 && std::abs(phase.src_hz() - lastReportedSrcHz) > 1.0) {
+          lastReportedSrcHz = phase.src_hz();
+          cb_.onSourceHz(static_cast<float>(lastReportedSrcHz));
+        }
       }
-      if (stNow.drone_lp.has_value()) {
+      if (stNow.drone_armed.has_value()) {
+        seenExplicitArm = true;
+        const bool armedNow = *stNow.drone_armed;
+        if (armedNow != lastArmed) {
+          lastArmed = armedNow;
+          LOGI("arm: drone %s (telem)", lastArmed ? "ARMED" : "DISARMED");
+          if (cb_.onDroneArmed) cb_.onDroneArmed(lastArmed);
+        }
+      } else if (!seenExplicitArm && stNow.drone_lp.has_value()) {
         const bool armedNow = (*stNow.drone_lp == false) && seenLowPower;
         if (*stNow.drone_lp) seenLowPower = true;
         if (armedNow != lastArmed) {
           lastArmed = armedNow;
+          LOGI("arm: drone %s (low_power fallback)", lastArmed ? "ARMED" : "DISARMED");
           if (cb_.onDroneArmed) cb_.onDroneArmed(lastArmed);
         }
       }
@@ -1278,6 +1613,12 @@ void QuestGsEngine::run(StartOpts opts) {
     cb_.onCalState(buildCalStateJson(false, modeStr, false, std::nullopt,
                                      static_cast<uint8_t>(opts.width), calDefaults, nullptr,
                                      nowUs() / 1000, "", "", calLogs, 1.0));
+  }
+  updateClientPtr = nullptr;
+  updateClient.reset();
+  if (cb_.onOtaState) {
+    cb_.onOtaState(buildOtaStateJson(false, modeStr, false, false, std::nullopt, std::nullopt,
+                                     false, "idle", "idle", 0, 0, 0, false, "", ""));
   }
 
   sealLocalRec();

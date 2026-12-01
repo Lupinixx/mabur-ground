@@ -65,6 +65,9 @@ export function createQuestController(host, callbacks = {}) {
     onStats: callbacks.onStats || (() => {}),
     onParams: callbacks.onParams || (() => {}),
     onCalState: callbacks.onCalState || (() => {}),
+    onOtaState: callbacks.onOtaState || (() => {}),
+    onOtaCheck: callbacks.onOtaCheck || (() => {}),
+    onOtaDownload: callbacks.onOtaDownload || (() => {}),
     onChannel: callbacks.onChannel || (() => {}),
     onRecClosed: callbacks.onRecClosed || (() => {}),
     onQuestState: callbacks.onQuestState || (() => {}),
@@ -97,6 +100,18 @@ export function createQuestController(host, callbacks = {}) {
     onCalState: (raw) => {
       const c = parseJson(raw);
       if (c) cb.onCalState(c);
+    },
+    onOtaState: (raw) => {
+      const o = parseJson(raw);
+      if (o) cb.onOtaState(o);
+    },
+    onOtaCheck: (raw) => {
+      const c = parseJson(raw);
+      if (c) cb.onOtaCheck(c);
+    },
+    onOtaDownload: (raw) => {
+      const d = parseJson(raw);
+      if (d) cb.onOtaDownload(d);
     },
     onChannel: (ch) => {
       const n = Number(ch);
@@ -164,6 +179,12 @@ export function createQuestController(host, callbacks = {}) {
     calStart: (tokens = []) =>
       call('calStart', Array.isArray(tokens) ? tokens.join(',') : String(tokens || '')),
     calAbort: () => call('calAbort'),
+    otaCheck: (channel, board, currentVersion = '') =>
+      call('otaCheck', String(channel || 'stable'), String(board || ''), String(currentVersion || '')),
+    otaStart: (binaryUrl, sha256Url, targetVersion = '') =>
+      call('otaStart', String(binaryUrl || ''), String(sha256Url || ''), String(targetVersion || '')),
+    otaCancel: () => call('otaCancel'),
+    otaRefreshIdent: () => call('otaRefreshIdent'),
     setColortrans: (on) => call('setColortrans', Boolean(on)),
     setOsdFont: (id) => call('setOsdFont', String(id || 'btfl')),
     setPhaseLock: (on) => call('setPhaseLock', Boolean(on)),

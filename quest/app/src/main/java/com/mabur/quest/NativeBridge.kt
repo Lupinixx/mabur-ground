@@ -23,6 +23,7 @@ interface NativeListener {
     fun onStats(statsJson: String)
     fun onParams(paramsJson: String)
     fun onCalState(calJson: String)
+    fun onOtaState(otaJson: String)
     fun onChannel(channel: Int)
     fun onError(reason: String)
     fun onSessionState(state: String, mode: String, ch: Int, width: Int)
@@ -89,6 +90,9 @@ class NativeBridge(private val listener: NativeListener) {
     external fun nativeParamSet(handle: Long, id: String, text: String)
     external fun nativeCalStart(handle: Long, tokensCsv: String)
     external fun nativeCalAbort(handle: Long)
+    external fun nativeOtaStart(handle: Long, filePath: String, sha256Hex: String, targetVersion: String)
+    external fun nativeOtaCancel(handle: Long)
+    external fun nativeOtaRefreshIdent(handle: Long)
 
     // Called from C++ JNI
     fun onNativeVideoTextureReady(oesTexId: Int) = listener.onVideoTextureReady(oesTexId)
@@ -119,6 +123,7 @@ class NativeBridge(private val listener: NativeListener) {
     fun onNativeStats(statsJson: String) = listener.onStats(statsJson)
     fun onNativeParams(paramsJson: String) = listener.onParams(paramsJson)
     fun onNativeCalState(calJson: String) = listener.onCalState(calJson)
+    fun onNativeOtaState(otaJson: String) = listener.onOtaState(otaJson)
     fun onNativeChannel(channel: Int) = listener.onChannel(channel)
     fun onNativeError(reason: String) = listener.onError(reason)
     fun onNativeSessionState(state: String, mode: String, ch: Int, width: Int) =

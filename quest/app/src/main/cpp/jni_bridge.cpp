@@ -34,6 +34,7 @@ struct JniRefs {
   jmethodID onStats = nullptr;
   jmethodID onParams = nullptr;
   jmethodID onCalState = nullptr;
+  jmethodID onOtaState = nullptr;
   jmethodID onChannel = nullptr;
   jmethodID onError = nullptr;
   jmethodID onSessionState = nullptr;
@@ -99,6 +100,7 @@ JNIEXPORT jlong JNICALL Java_com_mabur_quest_NativeBridge_nativeInit(
   ctx->jni.onStats = env->GetMethodID(cls, "onNativeStats", "(Ljava/lang/String;)V");
   ctx->jni.onParams = env->GetMethodID(cls, "onNativeParams", "(Ljava/lang/String;)V");
   ctx->jni.onCalState = env->GetMethodID(cls, "onNativeCalState", "(Ljava/lang/String;)V");
+  ctx->jni.onOtaState = env->GetMethodID(cls, "onNativeOtaState", "(Ljava/lang/String;)V");
   ctx->jni.onChannel = env->GetMethodID(cls, "onNativeChannel", "(I)V");
   ctx->jni.onError = env->GetMethodID(cls, "onNativeError", "(Ljava/lang/String;)V");
   ctx->jni.onSessionState =
@@ -232,6 +234,13 @@ JNIEXPORT jlong JNICALL Java_com_mabur_quest_NativeBridge_nativeInit(
     if (!sc.env) return;
     jstring js = sc.env->NewStringUTF(json.c_str());
     sc.env->CallVoidMethod(ctx->jni.bridge, ctx->jni.onCalState, js);
+    sc.env->DeleteLocalRef(js);
+  };
+  gsCb.onOtaState = [ctx](const std::string& json) {
+    EnvScope sc(ctx->jni.vm);
+    if (!sc.env) return;
+    jstring js = sc.env->NewStringUTF(json.c_str());
+    sc.env->CallVoidMethod(ctx->jni.bridge, ctx->jni.onOtaState, js);
     sc.env->DeleteLocalRef(js);
   };
   gsCb.onChannel = [ctx](int ch) {
@@ -566,6 +575,29 @@ JNIEXPORT void JNICALL Java_com_mabur_quest_NativeBridge_nativeCalAbort(JNIEnv*,
                                                                         jlong handle) {
   if (auto* ctx = reinterpret_cast<NativeContext*>(handle); ctx && ctx->gs) {
     ctx->gs->calAbort();
+  }
+}
+
+JNIEXPORT void JNICALL Java_com_mabur_quest_NativeBridge_nativeOtaStart(
+    JNIEnv* env, jobject, jlong handle, jstring filePath, jstring sha256Hex,
+    jstring targetVersion) {
+  if (auto* ctx = reinterpret_cast<NativeContext*>(handle); ctx && ctx->gs) {
+    ctx->gs->otaStart(toStdString(env, filePath), toStdString(env, sha256Hex),
+                      toStdString(env, targetVersion));
+  }
+}
+
+JNIEXPORT void JNICALL Java_com_mabur_quest_NativeBridge_nativeOtaCancel(JNIEnv*, jobject,
+                                                                        jlong handle) {
+  if (auto* ctx = reinterpret_cast<NativeContext*>(handle); ctx && ctx->gs) {
+    ctx->gs->otaCancel();
+  }
+}
+
+JNIEXPORT void JNICALL Java_com_mabur_quest_NativeBridge_nativeOtaRefreshIdent(JNIEnv*, jobject,
+                                                                              jlong handle) {
+  if (auto* ctx = reinterpret_cast<NativeContext*>(handle); ctx && ctx->gs) {
+    ctx->gs->otaRefreshIdent();
   }
 }
 

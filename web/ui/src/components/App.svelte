@@ -10,10 +10,17 @@
   import ConfigSide from './ConfigSide.svelte';
   import VtxPanel from './VtxPanel.svelte';
   import CalPanel from './CalPanel.svelte';
+  import OtaPanel from './OtaPanel.svelte';
   import QuestSidepane from './QuestSidepane.svelte';
   import { ui, saveMode, reloadToConfig, relaySavedAtLoad } from '../lib/ui.svelte.js';
   import { isQuestHost, defaultQuestState, createQuestController } from '../lib/quest_bridge.js';
   import { defaultCalState, formatCalReport } from '../lib/cal_view.mjs';
+  import {
+    defaultOtaState,
+    defaultOtaCheck,
+    defaultOtaDownload,
+    otaProgressInfo,
+  } from '../lib/ota_view.mjs';
   import { copyStatsPayload } from '../lib/logic.mjs';
   import { Session, WORKER_FAILED, isWindowWorkerFailure } from '../lib/session.js';
   import { VideoPipeline } from '../lib/video.js';
@@ -91,6 +98,9 @@
   }
   let calState = $state(defaultCalState());
   let calCopyMsg = $state('');
+  let otaState = $state(defaultOtaState());
+  let otaCheckState = $state(defaultOtaCheck());
+  let otaDlState = $state(defaultOtaDownload());
   let calCopyTimer = null;
   let questVideo = { page: null, seg: { w1: {}, w60: {} }, videoSize: null, colour: null,
     hitches60: 0, hitchesTotal: 0, phase: null, spark: [] };
@@ -219,6 +229,7 @@
         sess = { ...sess, recWish: false, localWish: false };
         ui.params = null;
         ui.paramsAt = null;
+        if (otaDlState.state === 'starting') otaDlState = defaultOtaDownload();
         questVideo = { page: null, seg: { w1: {}, w60: {} }, videoSize: null, colour: null,
           hitches60: 0, hitchesTotal: 0, phase: null, spark: [] };
       }
@@ -249,6 +260,17 @@
     },
     onParams: (p) => { ui.params = p; ui.paramsAt = Date.now(); },
     onCalState: (c) => { calState = { ...defaultCalState(), ...c }; },
+    onOtaState: (o) => {
+      otaState = { ...defaultOtaState(), ...o };
+      if (
+        otaDlState.state === 'starting' &&
+        (o.state === 'running' || o.state === 'done' || o.state === 'error' || o.state === 'cancelled')
+      ) {
+        otaDlState = defaultOtaDownload();
+      }
+    },
+    onOtaCheck: (c) => { otaCheckState = { ...defaultOtaCheck(), ...c }; },
+    onOtaDownload: (d) => { otaDlState = { ...defaultOtaDownload(), ...d }; },
     onChannel: (n) => saveRememberedChannel(localStorageSafe(), n),
     onRecClosed: (n, b, e) => onRecClosed(n, b, e),
     onQuestState: (q) => {
@@ -659,6 +681,11 @@
     onLinkStatsMode={setLinkStatsMode}
     onRequestUsb={() => questCtl.requestUsbPermission()}
     calActive={!!calState?.active}
+    otaActive={otaProgressInfo(otaState, otaDlState).active}
+    otaMismatch={!!otaState?.versionMismatch}
+    otaBannerText={otaState?.versionMismatch
+      ? `Drone RC v${otaState.droneRcVersion ?? '?'} ≠ GS v${otaState.ourRcVersion} — Tap to update drone`
+      : ''}
   >
     {#snippet config()}
       <ConfigPanel cfg={ui.cfg} onChange={onCfgChange} locked={live || busy} spotter={ui.mode === 'spotter'}
@@ -666,8 +693,20 @@
         keyFp={keyFingerprint(ui.key)} {onLoadKey} {onClearKey} fonts={ui.osdFonts} />
     {/snippet}
     {#snippet vtx()}
-      <VtxPanel params={ui.params} paramsAt={ui.paramsAt} {displayHz} adaptiveDisplay={true} spotter={shownMode === 'spotter'} variant="card"
-        onSet={(id, text) => questCtl.paramSet(id, text)} />
+      <div class="qstack">
+        <OtaPanel
+          ota={otaState}
+          check={otaCheckState}
+          dl={otaDlState}
+          calActive={!!calState?.active}
+          onCheck={(ch, board, ver) => questCtl.otaCheck(ch, board, ver)}
+          onStart={(url, shaUrl, ver) => questCtl.otaStart(url, shaUrl, ver)}
+          onCancel={() => questCtl.otaCancel()}
+          onRefreshIdent={() => questCtl.otaRefreshIdent()}
+        />
+        <VtxPanel params={ui.params} paramsAt={ui.paramsAt} {displayHz} adaptiveDisplay={true} spotter={shownMode === 'spotter'} variant="card"
+          onSet={(id, text) => questCtl.paramSet(id, text)} />
+      </div>
     {/snippet}
     {#snippet cal()}
       <CalPanel cal={calState}

@@ -142,6 +142,11 @@ struct Stats {
   // Telem flags bit7 (low_power), while that Telem is <= 3 s old on WebGs's
   // own clock; null once stale. Always null in Spotter (no RCF to steer).
   std::optional<bool> drone_lp;
+  // Telem flags bit2 (arm_known) + bit5 (armed) from gilankpam/mabur#151,
+  // while that Telem is <= 3 s old on WebGs's own clock; null when bit2 is
+  // clear (pre-#151 drone or silent FC) or once stale. Populated in both Gs
+  // and Spotter modes (Spotter also parses T_TELEM).
+  std::optional<bool> drone_armed;
   uint32_t idr_req = 0;                   // page IDR requests so far (set_idr_requests)
   std::optional<int> drone_temp_c;        // Telem.soc_temp_c; unset when -128 (unavailable)
   uint64_t osd_snaps = 0;     // MSP snapshots out of the FEC sink
@@ -271,6 +276,7 @@ class WebGs {
   // (forwarded to the tunnel's parser; unlinked outbound is dropped and
   // counted, never queued forever).
   void mav_push_outbound(const uint8_t* p, size_t n);
+  void mav_flush() { if (mav_) mav_->flush(); }
   // Inbound: pops one whole packet (drone -> local peer) into `out` if it
   // fits in `cap` bytes -- never a split one, and never more than one per
   // call (loop until this returns 0 to drain everything queued). A packet
@@ -376,7 +382,7 @@ class WebGs {
   maburgs::OpPoint spotter_op_;                   // fixed: configured width only
   int air_mcs_ = -1;                              // last base-stream RX mcs (Spotter readout)
   std::optional<mabur::rc::Telem> telem_;
-  uint64_t telem_rx_us_ = 0;   // core clock when telem_ was set; drives drone_lp staleness
+  uint64_t telem_rx_us_ = 0;   // core clock when telem_ was set; drives drone_lp and drone_armed staleness
   Au cur_;
   uint64_t bodies_ = 0, aus_complete_ = 0, aus_truncated_ = 0, sends_ = 0, rcf_sent_ = 0;
   uint64_t aus_truncated_base_ = 0;

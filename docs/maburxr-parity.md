@@ -16,7 +16,7 @@ rate matching.
 
 | Area | Missing in MaburXR | SBC implementation | Priority |
 |---|---|---|---|
-| **Drone OTA updates** | None (no `DroneIdent`, `update_only` session, `UpdateClient`, release fetch, or UI) | `DroneIdent`, `vrx.update_ctx()` update-only lane, `UpdateClient` MAVLink FTP + trial/rollback, `UpgradeFlow` | High |
+| **Drone OTA updates** | Implemented (`DroneIdent`, `WebGs` `update_only` lane for `VERSION_MISMATCH`, `UpdateClient`, GitHub release check/download + SHA-256 verify in `DroneOtaManager.kt`, VTX `OtaPanel`) | `DroneIdent`, `vrx.update_ctx()` update-only lane, `UpdateClient` MAVLink FTP + trial/rollback, `UpgradeFlow` | High (Done) |
 | **Decode layers** | Enhancement layer (`sid == 1`) skipped in `NativeHevcDecoder` | `AuRouter` decodes both `sid 0` and `sid 1` once armed | High |
 | **Decode safety** | Truncated AUs (`!complete && !salvaged`) fed once armed | `AuRouter` drops non-decodable AUs before `submit_au` (`au_decodable`) | High |
 | **Latency stats** | `LatTracker`-style windowed `p50`/`p99` e2e feeds the Link Stats bar (`quest_gs_engine.cpp`); the Debug tab segment table still shows single-sample (`n = 1`) latency (`buildQuestVideoJson`) | Windowed `p50`/`p99`/`max` by e2e frame (`LatTracker`, `lat_tracker.h`) | Medium |
@@ -97,18 +97,9 @@ rate matching.
 - **In-view mismatch banner & coupled alerts**: `maburplay` surfaces a top
   banner on camera/panel rate mismatch (`≠ camera`) and missing MAVLink
   heartbeat directly over the video view even when the menu is closed.
-- **Explicit `armed` flag in `Telem::flags` (`mabur#151` + `mabur-ground#13`, pending merge)**:
-  Currently, MaburXR's auto-disable hand tracking infers arming from
-  `drone_lp` (`Telem::flags` bit 7 `0x80`), which requires `LOWPWR_ENABLE = 1` on
-  the drone and GS mode. Upstream PR `gilankpam/mabur#151` reports the FC's
-  `BOXARM` state directly via `Telem::flags` `kTelemArmKnown` (bit 2, `0x04`,
-  fresh `MSP_STATUS` within `1500 ms` with 2 Hz polling whenever `msp.enable` is
-  on) and `kTelemArmed` (bit 5, `0x20`, never set without bit 2), with immediate
-  `Telem` emission on state change and companion GS PR `gilankpam/mabur-ground#13`
-  (`drone.armed` + `dvr.record_on_arm`). Once `mabur#151` merges:
-  - Expose `std::optional<bool> drone_armed` in `WebGs::stats()` (both GS and Spotter modes).
-  - Update `QuestGsEngine` hand auto-disable to prefer `drone_armed`, hold state safely across brief telemetry dropouts (`unknown`/stale), and fall back to `drone_lp` for older drones.
-  - Optionally wire `dvr.record_on_arm` in MaburXR to match `maburplay`.
+- **Explicit `armed` flag in `Telem::flags` (`mabur#151` + `mabur-ground#13`)**:
+  MaburXR's `WebGs::stats()` now decodes `Telem::flags` `0x04` (`kTelemArmKnown`) and `0x20` (`kTelemArmed`) into `drone_armed` (in both GS and Spotter modes), and `QuestGsEngine` prefers `drone_armed` to auto-disable hand tracking while holding the last known state across brief telemetry dropouts and falling back to `drone_lp` (`LOWPWR_ENABLE = 1`) for pre-`#151` `v0.3.0` drones. Both `gilankpam/mabur#151` and `gilankpam/mabur-ground#13` are still open upstream; once `#151` lands on the drone side, hand auto-disable works without requiring `LOWPWR_ENABLE = 1`.
+  - Future optional enhancement: wire `dvr.record_on_arm` in MaburXR to match `maburplay`.
 
 ### 4. DVR & recording
 
@@ -131,10 +122,7 @@ rate matching.
 
 ### 5. Drone & system management
 
-- **OTA drone firmware updates (`UpdateClient` / `maburup`)**: Comparing
-  `drone_ident`, downloading releases, pushing images over MAVLink FTP, and
-  supervising the 40 s trial/rollback window (including `version_mismatch`
-  recovery) are SBC-only (`docs/gs-menu.md` `fw.drone`).
+- **OTA drone firmware updates (`UpdateClient` / `maburup`)**: Implemented in MaburXR via `WebGs::mav_flush()` + `vrx.update_ctx()` cross-version `update_only` lane (`T_MAV_UP`), `DroneIdent`, `UpdateClient` in [`quest_gs_engine.cpp`](../quest/app/src/main/cpp/quest_gs_engine.cpp), [`DroneOtaManager.kt`](../quest/app/src/main/java/com/mabur/quest/DroneOtaManager.kt) (fetching `gilankpam/mabur` `v0.3.x` / `snapshot` `.maburd` + `.sha256` releases over Quest Wi-Fi), and [`OtaPanel.svelte`](../web/ui/src/components/OtaPanel.svelte) at the top of the **VTX** tab (including a clickable `VERSION_MISMATCH` banner in `QuestSidepane`).
 - **External MAVLink UDP endpoint (`[mavlink]` `:14550`)**: `WebGs` already runs
   `MavTunnel`, `quest_gs_engine.cpp` only binds `ParamClient` to it and does not
   open a local UDP/LAN MAVLink server (`MavEndpoint`) for external GCS apps
@@ -180,12 +168,10 @@ These SBC features map to Quest-native equivalents rather than missing ports:
 
 ## Suggested implementation order
 
-1. **OTA drone firmware updates (Priority 1)**: Link `drone_ident.cpp`,
-   `update_client.cpp`, and `sha256.cpp` into `mabur_quest_core`, wire
-   `vrx.update_ctx()` (`update_only` session) so `version_mismatch` drones can
-   be updated over the air, fetch/verify matching firmware packages over Quest
-   Wi-Fi (or local storage), and add a Firmware update card with progress and
-   trial/commit/rollback status to `QuestSidepane.svelte`.
+1. **OTA drone firmware updates (Implemented)**: Done — `drone_ident.cpp`,
+   `update_client.cpp`, and `sha256.cpp` are linked in `mabur_quest_core`,
+   `vrx.update_ctx()` handles `version_mismatch` recovery, and `DroneOtaManager.kt`
+   + `OtaPanel.svelte` handle GitHub release check/download and 40 s trial/rollback UI.
 2. **Decode completeness & safety**: Handle `sid == 1` enhancement frames after
    arming and drop non-decodable (`!complete && !salvaged`) AUs in
    `NativeHevcDecoder` (trivial C++ change, prevents corruption and unlocks full

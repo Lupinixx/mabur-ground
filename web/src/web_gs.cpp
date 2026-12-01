@@ -63,6 +63,10 @@ std::string relay_stats_fields(const maburgs::RelayStatsIn& r) {
 }
 
 namespace {
+// Telem::flags bits from gilankpam/mabur#151 (unused/zero on pre-#151 v0.3.0 drones).
+constexpr uint8_t kTelemArmKnown = 0x04;  // bit2: FC answered MSP_STATUS recently
+constexpr uint8_t kTelemArmed = 0x20;     // bit5: FC BOXARM (valid only with bit2)
+
 maburgs::LinkHealthCfg lh_cfg(const maburgs::Config& cfg) {
   const auto enh = cfg.uep_layers()[1];
   return {1, enh.blocks_per_body,
@@ -216,7 +220,7 @@ WebGs::WebGs(const maburgs::Config& cfg, Mode mode, uint8_t start_ch, int width,
                       {f.body_mono_us, f.q_ms, f.enc_us, f.air_ms, f.sw_seq, true, f.retx});
   });
   agg_.set_rc_sink([this](uint8_t, const std::vector<uint8_t>& f, uint64_t us) {
-    if (mav_ && maburgs::is_mav_frame(mabur::rc::frame_type(f.data(), f.size()))) {
+    if (mav_ && maburgs::is_mav_frame(mabur::rc::frozen_type(f.data(), f.size()))) {
       mav_rx_ms_ = us / 1000;
       mav_->on_rc_frame(f.data(), f.size());
       return;
@@ -482,11 +486,13 @@ void WebGs::tick(uint64_t now_us) {
     drain_nack_window_(now_ms_u);
   }
   if (mav_) {
-    // Tag outbound frames under the live session only: session_ctx() keeps
-    // reporting the held nonce while BEACONING, so an unlinked tick tags
-    // nothing and the tunnel drops (and counts) whatever is queued.
+    // Linked: the live session. Version mismatch: the update pair, update
+    // lane only. Otherwise none.
     const bool mav_linked = vrx_->link_state() == maburgs::VrxState::SESSION;
-    mav_->set_session(mav_linked ? vrx_->session_ctx() : mabur::rc::TagCtx{});
+    const bool update_only = vrx_->version_mismatch();
+    const mabur::rc::TagCtx mav_ctx =
+        mav_linked ? vrx_->session_ctx() : update_only ? vrx_->update_ctx() : mabur::rc::TagCtx{};
+    mav_->set_session(mav_ctx, update_only);
     // ParamClient re-lists on every session edge, and on a vtx_nonce
     // change while still linked (a re-rendezvous that never drops through
     // BEACONING) -- its held rows would otherwise go on describing a
@@ -644,10 +650,14 @@ Stats WebGs::stats() const {
     s.drone_state = telem_->state;
     s.rec_status = telem_->rec_status;
     if (telem_->soc_temp_c != -128) s.drone_temp_c = telem_->soc_temp_c;
+    constexpr uint64_t kDroneTelemStaleUs = 3'000'000;
+    const bool telem_fresh =
+        now_us_ >= telem_rx_us_ && (now_us_ - telem_rx_us_ <= kDroneTelemStaleUs);
+    if (telem_fresh && (telem_->flags & kTelemArmKnown) != 0)
+      s.drone_armed = (telem_->flags & kTelemArmed) != 0;
     // Gs only: a Spotter has no RCF to steer, so its low_power readout would
     // have nothing to drive -- null regardless of how fresh the Telem is.
-    constexpr uint64_t kDroneLpStaleUs = 3'000'000;
-    if (vrx_ && now_us_ - telem_rx_us_ <= kDroneLpStaleUs)
+    if (vrx_ && telem_fresh)
       s.drone_lp = (telem_->flags & 0x80) != 0;
   }
   s.osd_snaps = msp_ ? msp_->snapshots_out() : 0;
@@ -727,6 +737,7 @@ std::string stats_json(const Stats& s) {
   opt("drone_state", s.drone_state);
   opt("drone_temp_c", s.drone_temp_c);
   opt("drone_lp", s.drone_lp);
+  opt("drone_armed", s.drone_armed);
   if (s.rec_status) {
     j["rec_state"] = *s.rec_status & 0x03;
     j["rec_err"] = *s.rec_status >> 2;

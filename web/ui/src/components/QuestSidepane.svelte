@@ -25,6 +25,9 @@
     onLinkStatsMode = () => {},
     onRequestUsb = () => {},
     calActive = false,
+    otaActive = false,
+    otaMismatch = false,
+    otaBannerText = '',
     config, vtx, cal,
   } = $props();
 
@@ -82,6 +85,13 @@
         <Icon name="info" size="13px" />
         <span>Hand tracking off (controllers active).</span>
       </div>
+    {/if}
+
+    {#if otaMismatch}
+      <button type="button" class="qota-warn" onclick={() => onTab('vtx')}>
+        <Icon name="warning" size="14px" />
+        <span>{otaBannerText || 'Drone firmware mismatch — Tap to update →'}</span>
+      </button>
     {/if}
   </header>
 
@@ -163,7 +173,7 @@
     <div class="seg qtabs" style="flex:none">
       <label class="seg-opt qseg"><input type="radio" name="q-tab" checked={tab === 'stats'} onchange={() => onTab('stats')}><Icon name="chart-line-up" />Stats</label>
       <label class="seg-opt qseg"><input type="radio" name="q-tab" checked={tab === 'config'} onchange={() => onTab('config')}><Icon name="sliders-horizontal" />Config</label>
-      <label class="seg-opt qseg"><input type="radio" name="q-tab" checked={tab === 'vtx'} onchange={() => onTab('vtx')}><Icon name="broadcast" />VTX</label>
+      <label class="seg-opt qseg"><input type="radio" name="q-tab" checked={tab === 'vtx'} onchange={() => onTab('vtx')}><Icon name="broadcast" />VTX{#if otaActive}<span class="dot on"></span>{/if}</label>
       <label class="seg-opt qseg"><input type="radio" name="q-tab" checked={tab === 'cal'} onchange={() => onTab('cal')}>
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
           <circle cx="12" cy="12" r="7"/>
@@ -220,7 +230,7 @@
               <label class="seg-opt qseg"><input type="radio" name="q-ht-arm" checked={quest.disableHandsWhenArmed === false}
                 onchange={() => onDisableHandsWhenArmed(false)}>Off</label>
             </div>
-            <div class="hint">Pauses hand tracking automatically while holding your radio after arming (requires LOWPWR_ENABLE = 1 on the drone).</div>
+            <div class="hint">Pauses hand tracking automatically while holding your radio after arming (uses FC arm telemetry when available, or LOWPWR_ENABLE = 1 fallback).</div>
           </div>
 
           <div class="field">
@@ -312,6 +322,12 @@
   .qgoggles-note {
     display: flex; align-items: flex-start; gap: 6px; font-size: 11px;
     color: var(--color-accent-300); line-height: 1.3;
+  }
+  .qota-warn {
+    display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+    border-radius: var(--radius-md); border: 1px solid rgba(245, 166, 35, 0.45);
+    background: rgba(245, 166, 35, 0.14); color: var(--color-status-caution);
+    font: inherit; font-size: 11px; text-align: left; cursor: pointer;
   }
   .qconn { padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; flex: none; }
   .qaction-bar { display: flex; gap: 6px; align-items: stretch; }

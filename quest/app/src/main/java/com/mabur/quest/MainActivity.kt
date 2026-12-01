@@ -28,6 +28,7 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
     private lateinit var usbHelper: UsbCardHelper
     private lateinit var dvrStore: LocalDvrStore
     private lateinit var burnDvr: BurnedDvrRecorder
+    private lateinit var droneOta: DroneOtaManager
     private lateinit var settingsPanel: SettingsPanelView
 
     @Volatile private var nativeHandle: Long = 0L
@@ -56,6 +57,9 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
     private var usbAttached = false
     private var usbName = ""
     private var lastCalJson: String? = null
+    private var lastOtaJson: String? = null
+    private var lastOtaCheckJson: String? = null
+    private var lastOtaDownloadJson: String? = null
     private var questRec = false
     private var questRecStarting = false
     private var questRecStartedAt: Long = 0L
@@ -92,6 +96,34 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
         dvrStore = LocalDvrStore(this)
         burnDvr = BurnedDvrRecorder(dvrStore)
         settingsPanel = SettingsPanelView(this, this)
+        droneOta = DroneOtaManager(
+            this,
+            onCheckState = { json ->
+                lastOtaCheckJson = json
+                settingsPanel.evalHandler("onOtaCheck", JSONObject.quote(json))
+            },
+            onDownloadState = { json ->
+                lastOtaDownloadJson = json
+                settingsPanel.evalHandler("onOtaDownload", JSONObject.quote(json))
+            },
+            onReadyToFlash = { path, shaHex, targetVer ->
+                val h = nativeHandle
+                Log.i("mabur_ota", "onReadyToFlash(handle=$h, ver=$targetVer, path=$path)")
+                if (h != 0L) {
+                    bridge.nativeOtaStart(h, path, shaHex, targetVer)
+                } else {
+                    val errObj = JSONObject()
+                        .put("state", "error")
+                        .put("done", 0L)
+                        .put("total", 0L)
+                        .put("targetVersion", targetVer)
+                        .put("message", "Native engine not initialized")
+                        .toString()
+                    lastOtaDownloadJson = errObj
+                    settingsPanel.evalHandler("onOtaDownload", JSONObject.quote(errObj))
+                }
+            }
+        )
 
         questRec = QuestRecorderService.isRecording
         questRecStartedAt = QuestRecorderService.startedAtMs
@@ -158,6 +190,7 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
             })
         }
         usbHelper.stop()
+        droneOta.shutdown()
         settingsPanel.detach()
         if (nativeHandle != 0L) {
             bridge.nativeSetVideoOesSurface(nativeHandle, null)
@@ -299,6 +332,11 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
     override fun onCalState(calJson: String) {
         lastCalJson = calJson
         settingsPanel.evalHandler("onCalState", JSONObject.quote(calJson))
+    }
+
+    override fun onOtaState(otaJson: String) {
+        lastOtaJson = otaJson
+        settingsPanel.evalHandler("onOtaState", JSONObject.quote(otaJson))
     }
 
     override fun onChannel(channel: Int) {
@@ -525,6 +563,23 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
         if (nativeHandle != 0L) bridge.nativeCalAbort(nativeHandle)
     }
 
+    override fun otaCheck(channel: String, board: String, currentVersion: String) {
+        droneOta.checkRelease(channel, board, currentVersion)
+    }
+
+    override fun otaStart(binaryUrl: String, sha256Url: String, targetVersion: String) {
+        droneOta.startDownloadAndVerify(binaryUrl, sha256Url, targetVersion)
+    }
+
+    override fun otaCancel() {
+        droneOta.cancel()
+        if (nativeHandle != 0L) bridge.nativeOtaCancel(nativeHandle)
+    }
+
+    override fun otaRefreshIdent() {
+        if (nativeHandle != 0L) bridge.nativeOtaRefreshIdent(nativeHandle)
+    }
+
     override fun setColortrans(on: Boolean) {
         if (nativeHandle != 0L) bridge.nativeSetColortrans(nativeHandle, on)
     }
@@ -588,6 +643,9 @@ class MainActivity : Activity(), NativeListener, SettingsPanelView.HostActions {
     override fun requestState() {
         pushQuestStateToUi()
         lastCalJson?.let { settingsPanel.evalHandler("onCalState", JSONObject.quote(it)) }
+        lastOtaJson?.let { settingsPanel.evalHandler("onOtaState", JSONObject.quote(it)) }
+        lastOtaCheckJson?.let { settingsPanel.evalHandler("onOtaCheck", JSONObject.quote(it)) }
+        lastOtaDownloadJson?.let { settingsPanel.evalHandler("onOtaDownload", JSONObject.quote(it)) }
         settingsPanel.evalHandler("onRecordings", JSONObject.quote(dvrStore.listJson()))
     }
 

@@ -76,6 +76,7 @@ add_library(mabur_quest_core STATIC
   ${MABUR_DIR}/common/src/link_key.cpp
   ${MABUR_DIR}/common/src/nack_tracker.cpp
   ${MABUR_DIR}/common/src/ota_mav.cpp
+  ${MABUR_DIR}/common/src/sha256.cpp
   ${MABUR_DIR}/common/src/cal_mav.cpp
   ${GROUND_DIR}/gs/src/aggregator.cpp
   ${GROUND_DIR}/gs/src/frame_stream.cpp
@@ -95,6 +96,8 @@ add_library(mabur_quest_core STATIC
   ${GROUND_DIR}/gs/src/uplink_delivery.cpp
   ${GROUND_DIR}/gs/src/mav_tunnel.cpp
   ${GROUND_DIR}/gs/src/param_client.cpp
+  ${GROUND_DIR}/gs/src/drone_ident.cpp
+  ${GROUND_DIR}/gs/src/update_client.cpp
   ${GROUND_DIR}/gs/src/msp_sink.cpp
   ${GROUND_DIR}/gs/src/relay_wire.cpp
   ${GROUND_DIR}/gs/src/relay_client.cpp
