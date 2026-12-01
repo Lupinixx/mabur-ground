@@ -56,6 +56,26 @@ bool isNearTabletRegion(const Pose& setPose, float setW, float setH, Vec3 pt) {
          lp.z >= -0.10f && lp.z <= 0.16f;
 }
 
+// Strips roll from a tablet orientation so its top/bottom edges remain
+// strictly horizontal (world right.y == 0) and upright (up.y > 0), while
+// preserving yaw and comfortable pitch (clamped to +/-58 deg).
+Quat levelTabletRotation(Quat q, Quat fallbackRot) {
+  constexpr float kMaxPitchSin = 0.85f;  // ~58 deg max tilt up/down
+  Vec3 fwd = rotateVec(normalize(q), {0.f, 0.f, 1.f});
+  Vec3 horiz{fwd.x, 0.f, fwd.z};
+  float hLen = length(horiz);
+  if (hLen < 1e-4f) {
+    const Vec3 fb = rotateVec(normalize(fallbackRot), {0.f, 0.f, 1.f});
+    horiz = {fb.x, 0.f, fb.z};
+    hLen = length(horiz);
+  }
+  horiz = (hLen >= 1e-4f) ? (horiz * (1.f / hLen)) : Vec3{0.f, 0.f, 1.f};
+  const float fy = clampf(fwd.y, -kMaxPitchSin, kMaxPitchSin);
+  const float hScale = std::sqrt(std::max(0.f, 1.f - fy * fy));
+  const Vec3 leveledFwd = horiz * hScale + Vec3{0.f, fy, 0.f};
+  return billboardTowards({0.f, 0.f, 0.f}, leveledFwd, true);
+}
+
 }  // namespace
 
 SpatialState::SpatialState() {
@@ -487,12 +507,16 @@ std::vector<UiPointerEvent> SpatialState::update(
         const auto& h = hands[activeDrag_.srcIdx];
         if (activeDrag_.win == WindowId::Settings && activeDrag_.directNearGrab) {
           const Pose curHandPose{h.pinchMid, normalize(h.jointPoses[XR_HAND_JOINT_PALM_EXT].rot)};
-          const Pose targetPose = composePose(curHandPose, activeDrag_.tabletInHand);
+          const Quat rawTargetRot = normalize(curHandPose.rot * activeDrag_.tabletInHand.rot);
+          const Quat targetRot = levelTabletRotation(rawTargetRot, win_[1].worldPose.rot);
+          const Vec3 targetPos = h.pinchMid - rotateVec(targetRot, activeDrag_.offsetFromPointer);
           const float lerpPos = clampf(dtSec * 36.f, 0.28f, 0.80f);
           const float lerpRot = clampf(dtSec * 30.f, 0.22f, 0.72f);
           win_[1].worldPose.pos =
-              win_[1].worldPose.pos + (targetPose.pos - win_[1].worldPose.pos) * lerpPos;
-          win_[1].worldPose.rot = nlerpQuat(win_[1].worldPose.rot, targetPose.rot, lerpRot);
+              win_[1].worldPose.pos + (targetPos - win_[1].worldPose.pos) * lerpPos;
+          win_[1].worldPose.rot =
+              levelTabletRotation(nlerpQuat(win_[1].worldPose.rot, targetRot, lerpRot),
+                                  win_[1].worldPose.rot);
           setPose = win_[1].worldPose;
         } else {
           Vec3 targetPos{};
@@ -610,7 +634,7 @@ std::vector<UiPointerEvent> SpatialState::update(
                          WindowId::Settings,
                          SourceType::Hand,
                          i,
-                         {},
+                         worldToLocalPoint(setPose, h.pinchMid),
                          0.f,
                          setW,
                          0.f,
@@ -1139,14 +1163,25 @@ std::vector<UiPointerEvent> SpatialState::update(
     }
 
     if (hitPanelWin == WindowId::Settings) {
-      ctrlUi_[i].lastU = hitU;
-      ctrlUi_[i].lastV = hitV;
       if (trigDown) {
         ctrlUi_[i].down = true;
+        ctrlUi_[i].dragging = false;
+        ctrlUi_[i].downU = hitU;
+        ctrlUi_[i].downV = hitV;
+        ctrlUi_[i].lastU = hitU;
+        ctrlUi_[i].lastV = hitV;
         events.push_back({UiAction::Down, hitU, hitV, 0.f});
       } else if (ctrlUi_[i].down && c.triggerPressed) {
-        events.push_back({UiAction::Move, hitU, hitV, 0.f});
+        if (ctrlUi_[i].dragging ||
+            panelPixelDist(ctrlUi_[i].downU, ctrlUi_[i].downV, hitU, hitV) >= kRayTapDeadzonePx) {
+          ctrlUi_[i].dragging = true;
+          ctrlUi_[i].lastU = hitU;
+          ctrlUi_[i].lastV = hitV;
+          events.push_back({UiAction::Move, hitU, hitV, 0.f});
+        }
       } else if (!ctrlUi_[i].down) {
+        ctrlUi_[i].lastU = hitU;
+        ctrlUi_[i].lastV = hitV;
         events.push_back({UiAction::Hover, hitU, hitV, 0.f});
       }
       if (std::fabs(c.thumbY) > 0.15f) {
@@ -1154,8 +1189,11 @@ std::vector<UiPointerEvent> SpatialState::update(
       }
     }
     if (trigUp && ctrlUi_[i].down) {
-      events.push_back({UiAction::Up, ctrlUi_[i].lastU, ctrlUi_[i].lastV, 0.f});
+      const float relU = ctrlUi_[i].dragging ? ctrlUi_[i].lastU : ctrlUi_[i].downU;
+      const float relV = ctrlUi_[i].dragging ? ctrlUi_[i].lastV : ctrlUi_[i].downV;
+      events.push_back({UiAction::Up, relU, relV, 0.f});
       ctrlUi_[i].down = false;
+      ctrlUi_[i].dragging = false;
     }
   }
 
