@@ -812,8 +812,6 @@ void QuestGsEngine::run(StartOpts opts) {
   double lastReportedSrcHz = 0.0;
   const int vencModeIdx = mabur::cfgparam::find("VENC_MODE");
   int vencModeFps = 0;
-  bool seenLowPower = false;
-  bool seenExplicitArm = false;
   bool lastArmed = false;
 
   std::optional<maburgs::CalLog> calLog;
@@ -1381,19 +1379,10 @@ void QuestGsEngine::run(StartOpts opts) {
         }
       }
       if (stNow.drone_armed.has_value()) {
-        seenExplicitArm = true;
         const bool armedNow = *stNow.drone_armed;
         if (armedNow != lastArmed) {
           lastArmed = armedNow;
           LOGI("arm: drone %s (telem)", lastArmed ? "ARMED" : "DISARMED");
-          if (cb_.onDroneArmed) cb_.onDroneArmed(lastArmed);
-        }
-      } else if (!seenExplicitArm && stNow.drone_lp.has_value()) {
-        const bool armedNow = (*stNow.drone_lp == false) && seenLowPower;
-        if (*stNow.drone_lp) seenLowPower = true;
-        if (armedNow != lastArmed) {
-          lastArmed = armedNow;
-          LOGI("arm: drone %s (low_power fallback)", lastArmed ? "ARMED" : "DISARMED");
           if (cb_.onDroneArmed) cb_.onDroneArmed(lastArmed);
         }
       }
@@ -1494,6 +1483,7 @@ void QuestGsEngine::run(StartOpts opts) {
       else snap.uplink = maburplay::GsUplink::kNone;
 
       snap.low_power = st.drone_lp.value_or(false);
+      snap.armed = st.drone_armed;
       if (st.pre_fec_loss) snap.pre_loss_pct = *st.pre_fec_loss * 100.0;
       if (st.residual) snap.post_loss_pct = *st.residual * 100.0;
 

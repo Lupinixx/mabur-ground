@@ -269,7 +269,7 @@
               <label class="seg-opt qseg"><input type="radio" name="q-ht-arm" checked={quest.disableHandsWhenArmed === false}
                 onchange={() => onDisableHandsWhenArmed(false)}>Off</label>
             </div>
-            <div class="hint">Pauses hand tracking automatically while holding your radio after arming (uses FC arm telemetry when available, or LOWPWR_ENABLE = 1 fallback).</div>
+            <div class="hint">Pauses hand tracking automatically while armed using FC arm telemetry (requires MSP_ENABLE = 1).</div>
           </div>
 
           <div class="field">

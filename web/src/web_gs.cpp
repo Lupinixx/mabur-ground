@@ -63,10 +63,6 @@ std::string relay_stats_fields(const maburgs::RelayStatsIn& r) {
 }
 
 namespace {
-// Telem::flags bits from gilankpam/mabur#151 (unused/zero on pre-#151 v0.3.0 drones).
-constexpr uint8_t kTelemArmKnown = 0x04;  // bit2: FC answered MSP_STATUS recently
-constexpr uint8_t kTelemArmed = 0x20;     // bit5: FC BOXARM (valid only with bit2)
-
 maburgs::LinkHealthCfg lh_cfg(const maburgs::Config& cfg) {
   const auto enh = cfg.uep_layers()[1];
   return {1, enh.blocks_per_body,
@@ -653,8 +649,8 @@ Stats WebGs::stats() const {
     constexpr uint64_t kDroneTelemStaleUs = 3'000'000;
     const bool telem_fresh =
         now_us_ >= telem_rx_us_ && (now_us_ - telem_rx_us_ <= kDroneTelemStaleUs);
-    if (telem_fresh && (telem_->flags & kTelemArmKnown) != 0)
-      s.drone_armed = (telem_->flags & kTelemArmed) != 0;
+    if (telem_fresh && (telem_->flags & mabur::rc::kTelemArmKnown) != 0)
+      s.drone_armed = (telem_->flags & mabur::rc::kTelemArmed) != 0;
     // Gs only: a Spotter has no RCF to steer, so its low_power readout would
     // have nothing to drive -- null regardless of how fresh the Telem is.
     if (vrx_ && telem_fresh)

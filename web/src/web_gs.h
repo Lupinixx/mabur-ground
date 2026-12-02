@@ -142,10 +142,10 @@ struct Stats {
   // Telem flags bit7 (low_power), while that Telem is <= 3 s old on WebGs's
   // own clock; null once stale. Always null in Spotter (no RCF to steer).
   std::optional<bool> drone_lp;
-  // Telem flags bit2 (arm_known) + bit5 (armed) from gilankpam/mabur#151,
-  // while that Telem is <= 3 s old on WebGs's own clock; null when bit2 is
-  // clear (pre-#151 drone or silent FC) or once stale. Populated in both Gs
-  // and Spotter modes (Spotter also parses T_TELEM).
+  // mabur::rc::kTelemArmKnown (bit 2) + mabur::rc::kTelemArmed (bit 5) from
+  // gilankpam/mabur#151 while that Telem is <= 3 s old on WebGs's own clock;
+  // null when kTelemArmKnown is clear (pre-#151 drone or silent FC) or once
+  // stale. Populated in both Gs and Spotter modes (Spotter also parses T_TELEM).
   std::optional<bool> drone_armed;
   uint32_t idr_req = 0;                   // page IDR requests so far (set_idr_requests)
   std::optional<int> drone_temp_c;        // Telem.soc_temp_c; unset when -128 (unavailable)
