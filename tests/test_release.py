@@ -156,6 +156,21 @@ class Notes(unittest.TestCase):
         self.assertLess(body.index("radxa_zero3"), body.index("**Changes**"))
         self.assertLess(body.index("**Changes**"), body.index("| file | md5 |"))
 
+    def test_section_on_top_replaces_commit_list(self):
+        sec = "Full notes.\n\n**Changes**\n- Short one"
+        body = release.notes("v0.4.0", "b" * 40, PIN, "v0.4.0", self.CONTRACT,
+                             [{"board": "radxa_zero3"}], {}, ["- commit x"], section=sec)
+        self.assertTrue(body.startswith("Full notes."))
+        self.assertLess(body.index("---"), body.index("mabur-ground v0.4.0"))
+        self.assertEqual(body.count("**Changes**"), 1)
+        self.assertNotIn("commit x", body)
+
+    def test_section_without_block_keeps_commit_list(self):
+        body = release.notes("v0.4.0", "b" * 40, PIN, "v0.4.0", self.CONTRACT,
+                             [], {}, ["- commit x"], section="Only prose.")
+        self.assertTrue(body.startswith("Only prose."))
+        self.assertIn("\n**Changes**\n- commit x\n", body)
+
     def test_unpaired(self):
         body = release.notes("snapshot-bbbbbbbb", "b" * 40, PIN, None, self.CONTRACT, [], {}, [])
         self.assertIn("matches no drone release yet", body)
@@ -217,6 +232,86 @@ class Changelog(unittest.TestCase):
         out = release.changelog(self.repo, self.head())
         self.assertEqual(len(out), 51)
         self.assertEqual(out[-1], "- \u2026 and 10 more")
+
+
+LOG = ("# Changelog\n\nintro\n\n"
+       "## v0.4.0 (2026-12-05)\n\nFull notes.\n\n### Fixes\n- long fix\n\n"
+       "**Changes**\n- Short one\n- Short two\n\nafter\n\n"
+       "## v0.3.1\n\nold\n")
+
+
+def empty_repo():
+    repo = tempfile.mkdtemp()
+    git(repo, "init", "-q", "-b", "master")
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+    return repo
+
+
+class ChangelogFile(unittest.TestCase):
+    def test_section_heading_rules(self):
+        s = release.changelog_section(LOG, "v0.4.0")
+        self.assertTrue(s.startswith("Full notes."))
+        self.assertTrue(s.endswith("after"))
+        self.assertIsNone(release.changelog_section(LOG.replace("v0.4.0 (", "v0.4.01 ("), "v0.4.0"))
+        self.assertIsNone(release.changelog_section(LOG, "v0.4.1"))
+        self.assertIsNone(release.changelog_section(LOG, "snapshot-abcdef12"))
+        self.assertIsNone(release.changelog_section(None, "v0.4.0"))
+
+    def test_section_runs_to_eof(self):
+        self.assertEqual(release.changelog_section(LOG, "v0.3.1"), "old")
+
+    def test_short_changes(self):
+        s = release.changelog_section(LOG, "v0.4.0")
+        self.assertEqual(release.short_changes(s), ["- Short one", "- Short two"])
+        self.assertEqual(release.short_changes("no block"), [])
+        self.assertEqual(release.short_changes(None), [])
+
+    def test_short_changes_needs_dash_lines(self):
+        self.assertEqual(release.short_changes("**Changes**\n* a\n* b\n"), [])
+        self.assertEqual(release.short_changes("**Changes**\n\n- a\n"), [])
+
+    def test_short_changes_crlf(self):
+        self.assertEqual(release.short_changes("**Changes**\r\n- a\r\n\r\n- b\r\n"), ["- a"])
+
+    def test_read_changelog(self):
+        repo = empty_repo()
+        self.addCleanup(shutil.rmtree, repo)
+        with open(os.path.join(repo, "CHANGELOG.md"), "w") as f:
+            f.write(LOG)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "c")
+        self.assertEqual(release.read_changelog(repo, "HEAD"), LOG)
+
+    def test_read_changelog_missing_file(self):
+        repo = empty_repo()
+        self.addCleanup(shutil.rmtree, repo)
+        git(repo, "commit", "-q", "--allow-empty", "-m", "c")
+        self.assertIsNone(release.read_changelog(repo, "HEAD"))
+
+
+class PackageChangelog(unittest.TestCase):
+    def test_short_list_wins(self):
+        self.assertEqual(release.package_changelog("**Changes**\n- a", ["- c"]), "- a\n")
+
+    def test_fallback(self):
+        self.assertEqual(release.package_changelog(None, ["- c"]), "- c\n")
+
+    def test_error_malformed_block(self):
+        for sec in ("Prose\n\n**Changes**\n\n- a", "**Changes**\n* a"):
+            self.assertIn("**Changes** line but no", release.changelog_error(sec, "v0.4.0"))
+
+    def test_error_empty_section(self):
+        self.assertIn("is empty", release.changelog_error("", "v0.4.0"))
+
+    def test_error_none_for_good_or_missing(self):
+        for sec in (None, "prose only", "**Changes**\n- a"):
+            self.assertIsNone(release.changelog_error(sec, "v0.4.0"))
+
+    def test_warning(self):
+        self.assertIsNone(release.changelog_warning("**Changes**\n- a", "v0.4.0"))
+        self.assertIn("no ## v0.4.0 section", release.changelog_warning(None, "v0.4.0"))
+        self.assertIn("no **Changes** block", release.changelog_warning("prose", "v0.4.0"))
 
 
 class VersionFile(unittest.TestCase):
