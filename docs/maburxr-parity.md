@@ -24,10 +24,10 @@ rate matching.
 | **Multi-card diversity** | Single USB card or single CPE510 relay | Multi-card USB + `RemoteCard` RX/TX diversity, dedicated `InflightScout` | Medium |
 | **Live config** | Settings edits require disconnect/reconnect for GS link keys | Live UDP apply without link reset (`GsConfigControl` + `ChannelCore` live sets) | Medium |
 | **Live channel picker** | Static channel-set chips before Connect | Per-member NHM clean-air bars, HT40 pairs, `observe` measuring lease | Medium |
-| **DVR robustness** | Single target at a time (`gs` or `vtx`) unless `both` selected in config; no `dvr.autostart` | `dvr.autostart`, simultaneous `dvr.target = "both"`, `RawDvr` resolution rolling | Medium |
+| **DVR robustness** | Single target at a time (`gs` or `vtx`) unless `both` selected in config; **Record on arm** + **Stop after disarm** (`0`/`5`/`10`/`30 s`) wired in Quest DVR; no `dvr.autostart` | `dvr.autostart`, `dvr.record_on_arm` + `dvr.disarm_stop_s` (`ArmRecord`), simultaneous `dvr.target = "both"`, `RawDvr` resolution rolling | Medium |
 | **Burned DVR** | Hardware H.265/H.264 `BurnedDvrRecorder` burns video + MSP OSD + `GsCompactBar` link stats + `● REC` + `colortrans` to MP4, and `Passthrough record` captures headset POV | Hardware H.265 re-encode with burned OSD, `colortrans`, scaling (`BurnRecorder`) | Low |
 | **MAVLink UDP** | Internal `ParamClient` only (`MavTunnel` not exposed to network) | UDP GCS bridge on `:14550` (`MavEndpoint`) | Low |
-| **Explicit armed flag** | Implemented (`WebGs::stats()` decodes `mabur::rc::kTelemArmKnown` + `kTelemArmed` into `drone_armed`, driving hand auto-disable without `drone_lp` fallback) | `mabur#151` + `mabur-ground#13` (`drone.armed` / `dvr.record_on_arm`) | Medium |
+| **Explicit armed flag** | Implemented (`WebGs::stats()` decodes `mabur::rc::kTelemArmKnown` + `kTelemArmed` into `drone_armed`, driving hand auto-disable without `drone_lp` fallback and **Record on arm**) | `mabur#151` + `mabur-ground#13` (`drone.armed` / `dvr.record_on_arm`) | Medium (Done) |
 | **Session logs & top** | Logcat + `cal.log` only | `DebugSession` logs (`flight.jsonl`, `ctl/probe/fec/au/scan/lat/reg.log`) + `:8300` stats port for `maburtop.py` | Low |
 
 ---
@@ -98,8 +98,7 @@ rate matching.
   banner on camera/panel rate mismatch (`≠ camera`) and missing MAVLink
   heartbeat directly over the video view even when the menu is closed.
 - **Explicit `armed` flag in `Telem::flags` (`mabur#151` + `mabur-ground#13`)**:
-  Merged into `master` (`1671d8b`). `WebGs::stats()` decodes `mabur::rc::kTelemArmKnown` (`0x04`) and `mabur::rc::kTelemArmed` (`0x20`) into `drone_armed` (in both GS and Spotter modes), and `QuestGsEngine` drives hand-tracking auto-disable solely from explicit FC `drone_armed` telemetry while holding the last known state across brief telemetry dropouts (without using `drone_lp` / `LOWPWR_ENABLE = 1` fallback).
-  - Remaining optional enhancement: wire `dvr.record_on_arm` in MaburXR to match `maburplay`.
+  Merged into `master` (`1671d8b`). `WebGs::stats()` decodes `mabur::rc::kTelemArmKnown` (`0x04`) and `mabur::rc::kTelemArmed` (`0x20`) into `drone_armed` (in both GS and Spotter modes). `QuestGsEngine` drives hand-tracking auto-disable solely from explicit FC `drone_armed` telemetry while holding the last known state across brief telemetry dropouts (without using `drone_lp` / `LOWPWR_ENABLE = 1` fallback), and `ArmRecord` (`web/ui/src/lib/arm_record.mjs`) + the **Quest DVR** tablet controls (**Record on arm** + **Stop after disarm** `At once` / `5 s` / `10 s` / `30 s`) match `maburplay`'s `dvr.record_on_arm` / `dvr.disarm_stop_s` semantics.
 
 ### 4. DVR & recording
 
@@ -179,7 +178,7 @@ These SBC features map to Quest-native equivalents rather than missing ports:
    `NativeHevcDecoder` (trivial C++ change, prevents corruption and unlocks full
    dual-layer framerates).
 3. **Full windowed Debug telemetry (`SegWindow` / `LatTracker`)**: Port per-segment `LatTracker` aggregation into `buildQuestVideoJson()` so the Debug tab segment table also shows rolling 1 s / 60 s `p50`/`p99`/`max` per pipeline stage.
-4. **Explicit `armed` flag in `Telem::flags` (`mabur#151` + `mabur-ground#13`, Done for hand tracking)**: `WebGs` uses `mabur::rc::kTelemArmKnown`/`kTelemArmed` (GS + Spotter) and `QuestGsEngine` drives hand-tracking auto-disable solely from explicit FC `drone_armed` telemetry (no `drone_lp` fallback). Optionally wire `dvr.record_on_arm` in the future.
+4. **Explicit `armed` flag in `Telem::flags` (`mabur#151` + `mabur-ground#13`, Done)**: `WebGs` uses `mabur::rc::kTelemArmKnown`/`kTelemArmed` (GS + Spotter), `QuestGsEngine` drives hand-tracking auto-disable solely from explicit FC `drone_armed` telemetry (no `drone_lp` fallback), and MaburXR implements SBC-matching **Record on arm** + **Stop after disarm** (`0`/`5`/`10`/`30 s`) via `ArmRecord`.
 6. **DVR parity upgrades**: Wire `RawDvr::set_next_sink` resolution rolling,
    `dvr.autostart`, combined `gs + vtx` recording, free-storage headroom checks,
    and Android share/open intents for `.mp4` files.

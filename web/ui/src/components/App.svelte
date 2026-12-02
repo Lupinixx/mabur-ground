@@ -14,6 +14,14 @@
   import QuestSidepane from './QuestSidepane.svelte';
   import { ui, saveMode, reloadToConfig, relaySavedAtLoad } from '../lib/ui.svelte.js';
   import { isQuestHost, defaultQuestState, createQuestController, clampGogglesFov, QUEST_DEFAULT_FOV_DEG } from '../lib/quest_bridge.js';
+  import {
+    ArmRecord,
+    ARM_ACTION,
+    DEFAULT_DISARM_STOP_S,
+    normalizeDisarmStopS,
+    armStateFromCore,
+    armStateMissingWarning,
+  } from '../lib/arm_record.mjs';
   import { defaultCalState, formatCalReport } from '../lib/cal_view.mjs';
   import {
     defaultOtaState,
@@ -76,14 +84,23 @@
     } catch {}
     return QUEST_DEFAULT_FOV_DEG;
   }
+  function loadDisarmStopS() {
+    try {
+      return normalizeDisarmStopS(localStorage.getItem('mabur.quest.disarmStopS'));
+    } catch {}
+    return DEFAULT_DISARM_STOP_S;
+  }
   const initLinkStatsMode = loadLinkStatsMode();
   let quest = $state({
     ...defaultQuestState(),
     dvrBurnOsd: loadBoolPref('mabur.quest.dvrBurnOsd', true),
+    recordOnArm: loadBoolPref('mabur.quest.recordOnArm', false),
+    disarmStopS: loadDisarmStopS(),
     linkStatsOnFpv: initLinkStatsMode === 'fpv',
     linkStatsFloating: initLinkStatsMode === 'window',
     gogglesFovDeg: loadGogglesFovDeg(),
   });
+  const armRec = new ArmRecord();
   function setGogglesFov(deg) {
     const next = clampGogglesFov(deg);
     try { localStorage.setItem('mabur.quest.gogglesFovDeg', String(next)); } catch {}
@@ -94,6 +111,16 @@
     const next = Boolean(on);
     saveBoolPref('mabur.quest.dvrBurnOsd', next);
     quest = { ...quest, dvrBurnOsd: next, burnDvrError: null };
+  }
+  function setRecordOnArm(on) {
+    const next = Boolean(on);
+    saveBoolPref('mabur.quest.recordOnArm', next);
+    quest = { ...quest, recordOnArm: next };
+  }
+  function setDisarmStopS(sec) {
+    const next = normalizeDisarmStopS(sec);
+    try { localStorage.setItem('mabur.quest.disarmStopS', String(next)); } catch {}
+    quest = { ...quest, disarmStopS: next };
   }
   function setLinkStatsMode(mode) {
     const next = mode === 'off' || mode === 'window' ? mode : 'fpv';
@@ -399,6 +426,16 @@
     status = statusText({ state: sess.state, mode: sess.mode, ch: sess.ch, w: sess.w, core,
       sinceStartMs: sess.startedAt ? Date.now() - sess.startedAt : 0, hiddenBanner,
       hasPicture: video.hasPicture });
+    if (questMode) {
+      const armState = armStateFromCore(core);
+      const recRunning = recOn || recWaiting || sess.recWish || sess.localWish;
+      const otaRunning = otaProgressInfo(otaState, otaDlState).active;
+      const armEnabled =
+        live && Boolean(quest.recordOnArm) && !otaRunning && (!recDisabled || recRunning);
+      const armAction = armRec.step(armEnabled, quest.disarmStopS, armState, recRunning, nowMs);
+      if (armAction === ARM_ACTION.START) setQuestRecording(true);
+      else if (armAction === ARM_ACTION.STOP) setQuestRecording(false);
+    }
   }
 
   async function connect() {
@@ -501,34 +538,33 @@
     : bothVtxFallback && live ? 'Browser storage unavailable — recording on the VTX only'
     : recCovers.web && live && !localReady ? 'Browser storage unavailable — local recording is off'
     : { web: 'Record in this browser (R)', vtx: 'Record on the VTX (R)', both: 'Record in this browser and on the VTX (R)' }[recTarget]);
+  function setQuestRecording(on) {
+    if (on && recDisabled) return;
+    const nextRecWish = on && recCovers.vtx && sess.mode === 'gs';
+    const nextLocalWish = on && recCovers.web && localReady;
+    sess = { ...sess, recWish: nextRecWish, localWish: nextLocalWish };
+    if (nextRecWish) questCtl.setRec(true);
+    else if (recCovers.vtx && sess.mode === 'gs') questCtl.setRec(false);
+    if (recCovers.web && (!on || localReady)) {
+      if (on) {
+        if (dvrBurnOsd) questCtl.setBurnDvr(recFileName(new Date(), recItems.map((r) => r.name)));
+        else questCtl.setLocalRec(recFileName(new Date(), recItems.map((r) => r.name)));
+        setTimeout(refreshRecordings, 1500);
+      } else {
+        if (dvrBurnOsd) questCtl.setBurnDvr(null);
+        else questCtl.setLocalRec(null);
+      }
+    }
+  }
+
   // Toggle from what is shown (a drone already recording after a reconnect
   // is stopped by the press), plus our own wishes.
   function toggleRec() {
     if (recDisabled) return;
     if (questMode) {
+      armRec.onManual();
       const on = !(recOn || recWaiting || sess.recWish || sess.localWish);
-      const nextRecWish = recCovers.vtx && sess.mode === 'gs' ? on : false;
-      const nextLocalWish = recCovers.web && localReady ? on : false;
-      sess = { ...sess, recWish: nextRecWish, localWish: nextLocalWish };
-      if (nextRecWish) questCtl.setRec(true);
-      else if (recCovers.vtx && sess.mode === 'gs') questCtl.setRec(false);
-      if (recCovers.web && localReady) {
-        if (dvrBurnOsd) {
-          if (on) {
-            questCtl.setBurnDvr(recFileName(new Date(), recItems.map((r) => r.name)));
-            setTimeout(refreshRecordings, 1500);
-          } else {
-            questCtl.setBurnDvr(null);
-          }
-        } else {
-          if (on) {
-            questCtl.setLocalRec(recFileName(new Date(), recItems.map((r) => r.name)));
-            setTimeout(refreshRecordings, 1500);
-          } else {
-            questCtl.setLocalRec(null);
-          }
-        }
-      }
+      setQuestRecording(on);
       refresh();
       return;
     }
@@ -682,6 +718,11 @@
     onConnect={connect} onDisconnect={disconnect}
     rec={recOn} recLabel={dvrLabel} {recDisabled} {recTitle} recErr={rec.state === 'error' ? rec.err : (quest.burnDvrError || null)} onRec={toggleRec}
     {dvrBurnOsd} {dvrActive} onDvrBurnOsd={setDvrBurnOsd}
+    recordOnArm={Boolean(quest.recordOnArm)}
+    disarmStopS={quest.disarmStopS ?? DEFAULT_DISARM_STOP_S}
+    armStateMissing={armStateMissingWarning({ recordOnArm: quest.recordOnArm, live, core })}
+    onRecordOnArm={setRecordOnArm}
+    onDisarmStopS={setDisarmStopS}
     {questRecOn} {questRecStarting} {questRecLabel} questRecError={quest.questRecError || null}
     onQuestRec={() => questCtl.setQuestRec(!questRecOn)}
     v={view} {spark} {groups} onCopy={copyStats} {copyMsg}

@@ -12,6 +12,7 @@
     QUEST_MAX_FOV_DEG,
     QUEST_DEFAULT_FOV_DEG,
   } from '../lib/quest_bridge.js';
+  import { DISARM_STOP_CHOICES } from '../lib/arm_record.mjs';
 
   let {
     tab, onTab,
@@ -23,6 +24,8 @@
     onConnect = () => {}, onDisconnect = () => {},
     rec = false, recLabel = 'Record', recDisabled = true, recTitle = '', recErr = null, onRec = () => {},
     dvrBurnOsd = true, dvrActive = false, onDvrBurnOsd = () => {},
+    recordOnArm = false, disarmStopS = 5, armStateMissing = false,
+    onRecordOnArm = () => {}, onDisarmStopS = () => {},
     questRecOn = false, questRecStarting = false, questRecLabel = 'Passthrough record', questRecError = null, onQuestRec = () => {},
     v, spark, groups, onCopy = () => {}, copyMsg = '',
     quest = {},
@@ -292,6 +295,37 @@
               {/if}
             </div>
           </div>
+        </div>
+
+        <div class="card cardg">
+          <span class="card-kicker">Quest DVR</span>
+
+          <div class="field">
+            <span class="fieldlabel">Record on arm</span>
+            <div class="seg" role="radiogroup">
+              <label class="seg-opt qseg"><input type="radio" name="q-rec-arm" checked={!recordOnArm}
+                onchange={() => onRecordOnArm(false)}>Off</label>
+              <label class="seg-opt qseg"><input type="radio" name="q-rec-arm" checked={recordOnArm}
+                onchange={() => onRecordOnArm(true)}>On</label>
+            </div>
+            <div class="hint">Starts recording when the drone arms.</div>
+            {#if armStateMissing}
+              <div class="qmsg warn">No arm state from drone</div>
+            {/if}
+          </div>
+
+          {#if recordOnArm}
+            <div class="field">
+              <span class="fieldlabel">Stop after disarm</span>
+              <div class="seg" role="radiogroup">
+                {#each DISARM_STOP_CHOICES as sec}
+                  <label class="seg-opt qseg"><input type="radio" name="q-arm-stop" checked={disarmStopS === sec}
+                    onchange={() => onDisarmStopS(sec)}>{sec === 0 ? 'At once' : `${sec} s`}</label>
+                {/each}
+              </div>
+              <div class="hint">How long after disarm the recording stops. Re-arming in time keeps one file.</div>
+            </div>
+          {/if}
 
           <div class="field">
             <span class="fieldlabel">DVR burn-in OSD</span>

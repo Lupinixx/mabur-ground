@@ -179,6 +179,8 @@ test('createQuestController works gracefully in browser preview without native h
   assert.equal(defaultQuestState().linkStatsOnFpv, true);
   assert.equal(defaultQuestState().linkStatsFloating, false);
   assert.equal(defaultQuestState().dvrBurnOsd, true);
+  assert.equal(defaultQuestState().recordOnArm, false);
+  assert.equal(defaultQuestState().disarmStopS, 5);
   assert.equal(defaultQuestState().burnDvr, false);
   assert.equal(defaultQuestState().questRec, false);
   ctl.setFpvGoggles(true);

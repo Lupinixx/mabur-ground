@@ -40,6 +40,8 @@ export function defaultQuestState() {
     questRecStartedAt: null,
     questRecError: null,
     dvrBurnOsd: true,
+    recordOnArm: false,
+    disarmStopS: 5,
     burnDvr: false,
     burnDvrStartedAt: null,
     burnDvrName: '',

@@ -813,6 +813,7 @@ void QuestGsEngine::run(StartOpts opts) {
   const int vencModeIdx = mabur::cfgparam::find("VENC_MODE");
   int vencModeFps = 0;
   bool lastArmed = false;
+  bool seenArmKnown = false;
 
   std::optional<maburgs::CalLog> calLog;
   std::string calLogPath;
@@ -1380,6 +1381,10 @@ void QuestGsEngine::run(StartOpts opts) {
       }
       if (stNow.drone_armed.has_value()) {
         const bool armedNow = *stNow.drone_armed;
+        if (!seenArmKnown || armedNow != lastArmed) {
+          nextStatUs = tNow;
+          seenArmKnown = true;
+        }
         if (armedNow != lastArmed) {
           lastArmed = armedNow;
           LOGI("arm: drone %s (telem)", lastArmed ? "ARMED" : "DISARMED");
