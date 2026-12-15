@@ -27,6 +27,7 @@
 #include "card_loss.h"
 #include "config.h"
 #include "drone_ident.h"
+#include "gs_compact.h"
 #include "json.hpp"
 #include "link_card.h"
 #include "mabur/cal_mav.h"
@@ -104,9 +105,6 @@ class AsyncDvr {
     }
 
     dvr_.set_next_sink([this](std::string* outPath) -> std::unique_ptr<mabur::DvrSink> {
-      const uint64_t nowMs = nowUs() / 1000;
-      sidecar_.close(nowMs, /*durable=*/true);
-      lastFrags_ = 0;
       const uint64_t sealedBytes = dvr_.last_sealed_bytes();
       std::string prevName;
       std::string nextName;
@@ -195,8 +193,7 @@ class AsyncDvr {
       cv_.notify_all();
     }
     if (worker_.joinable()) worker_.join();
-    sidecar_.close(nowUs() / 1000, /*durable=*/true);
-    lastFrags_ = 0;
+    sidecar_.close(nowUs() / 1000, /*durable=*/false);
     outErr = lrecErrCode(dvr_);
     outBytes = dvr_.bytes();
     {
@@ -247,9 +244,6 @@ class AsyncDvr {
       std::deque<Item> items;
       std::deque<OsdItem> osds;
       std::deque<SrtItem> srts;
-      OsdItem cachedOsd;
-      bool haveOsd = false;
-      std::string cachedSrt;
       {
         std::unique_lock<std::mutex> lk(mu_);
         cv_.wait(lk, [&] {
@@ -259,14 +253,6 @@ class AsyncDvr {
         items.swap(queue_);
         osds.swap(osdQueue_);
         srts.swap(srtQueue_);
-        haveOsd = haveLatestOsd_;
-        if (haveOsd) cachedOsd = latestOsd_;
-        cachedSrt = latestSrt_;
-      }
-
-      if (!sidecar_.is_open()) {
-        if (haveOsd) sidecar_.on_osd(cachedOsd.rows, cachedOsd.cols, cachedOsd.cells.data(), cachedOsd.nowMs);
-        if (!cachedSrt.empty()) sidecar_.on_srt(cachedSrt, nowUs() / 1000);
       }
 
       for (const Item& item : items) {
@@ -276,24 +262,26 @@ class AsyncDvr {
         state_.store(static_cast<int>(dvr_.state()), std::memory_order_relaxed);
 
         const uint64_t nowMs = nowUs() / 1000;
-        if (dvr_.state() == mabur::RawDvr::State::Recording) {
-          if (!sidecar_.is_open() || dvr_.path() != sidecar_.mp4_path()) {
-            if (sidecar_.is_open()) sidecar_.close(nowMs, /*durable=*/true);
-            if (haveOsd) {
-              sidecar_.on_osd(cachedOsd.rows, cachedOsd.cols, cachedOsd.cells.data(), cachedOsd.nowMs);
-            }
-            if (!cachedSrt.empty()) sidecar_.on_srt(cachedSrt, nowMs);
-            sidecar_.open(dvr_.path(), nowMs);
-            lastFrags_ = dvr_.fragments();
+        const bool openingOrRolling =
+            dvr_.state() == mabur::RawDvr::State::Recording &&
+            (!sidecar_.is_open() || dvr_.path() != sidecar_.mp4_path());
+        if (openingOrRolling) {
+          OsdItem cachedOsd;
+          bool haveOsd = false;
+          std::string cachedSrt;
+          {
+            std::lock_guard<std::mutex> lk(mu_);
+            haveOsd = haveLatestOsd_;
+            if (haveOsd) cachedOsd = latestOsd_;
+            cachedSrt = latestSrt_;
           }
-          if (dvr_.fragments() != lastFrags_) {
-            lastFrags_ = dvr_.fragments();
-            sidecar_.sync();
+          if (sidecar_.is_open()) sidecar_.close(nowMs, /*durable=*/false);
+          if (haveOsd) {
+            sidecar_.on_osd(cachedOsd.rows, cachedOsd.cols, cachedOsd.cells.data(), cachedOsd.nowMs);
           }
-        } else if (dvr_.state() == mabur::RawDvr::State::Error && sidecar_.is_open()) {
-          sidecar_.close(nowMs, /*durable=*/false);
-          lastFrags_ = 0;
+          if (!cachedSrt.empty()) sidecar_.on_srt(cachedSrt, nowMs);
         }
+        sidecar_.follow(dvr_, nowMs);
       }
 
       for (const OsdItem& o : osds) {
@@ -306,8 +294,9 @@ class AsyncDvr {
   }
 
   mabur::RawDvr dvr_;
+  // shortcut: GS `.osd` headers always stamp BTFL; carry the FC variant over
+  // the link if INAV/ArduPilot users need GS sidecar headers stamped.
   mabur::RawSidecar sidecar_;
-  uint64_t lastFrags_ = 0;
   std::thread worker_;
   mutable std::mutex mu_;
   std::condition_variable cv_;
@@ -1599,46 +1588,7 @@ void QuestGsEngine::run(StartOpts opts) {
       vtxRecStartUs = 0;
     }
 
-    {
-      mabur::GsSrtFields srtFields;
-      srtFields.channel = hud.channel;
-      srtFields.scan_auto = hud.scan_auto;
-      srtFields.hopped = hud.hopped;
-      srtFields.key_mismatch = hud.key_mismatch;
-      srtFields.version_mismatch = hud.version_mismatch;
-      srtFields.mcs = hud.mcs;
-      srtFields.bw = hud.bw;
-      srtFields.air_pct = hud.air_pct;
-      for (size_t i = 0; i < hud.cards.size() && i < static_cast<size_t>(maburplay::kMaxCards);
-           ++i) {
-        const auto& c = hud.cards[i];
-        srtFields.rssi_dbm.push_back(c.heard ? c.rssi_dbm : std::nullopt);
-        srtFields.snr_db.push_back(c.heard ? c.snr_db : std::nullopt);
-      }
-      srtFields.soc_temp_c = hud.soc_temp_c;
-      if (hud.uplink == maburplay::GsUplink::kDead) {
-        srtFields.uplink_dead = true;
-      } else if (hud.uplink == maburplay::GsUplink::kOk ||
-                 hud.uplink == maburplay::GsUplink::kLow ||
-                 hud.uplink == maburplay::GsUplink::kStale) {
-        srtFields.uplink_pct = hud.uplink_pct;
-      }
-      if (ps.mbps > 0.0 || ps.vid_w > 0) srtFields.mbps = ps.mbps;
-      srtFields.vid_w = ps.vid_w;
-      srtFields.vid_h = ps.vid_h;
-      if (ps.fps > 0.0 || ps.vid_w > 0) srtFields.fps = ps.fps;
-      srtFields.rate_mismatch = ps.rate_mismatch;
-      srtFields.src_hz = ps.src_hz;
-      srtFields.panel_hz = ps.panel_hz;
-      if (ps.fps > 0.0 || ps.jitter_ms > 0.0) srtFields.jitter_ms = ps.jitter_ms;
-      if (ps.lat_valid) {
-        srtFields.lat_p50_ms = ps.lat_p50_e2e_ms;
-        srtFields.lat_p99_ms = ps.lat_e2e_ms;
-      }
-      srtFields.pre_loss_pct = hud.pre_loss_pct;
-      srtFields.post_loss_pct = hud.post_loss_pct;
-      dvr.onSrt(mabur::format_gs_srt_line(srtFields), tNow / 1000);
-    }
+    dvr.onSrt(maburplay::gs_srt_line(hud, false, ps), tNow / 1000);
 
     cb_.onLinkStats(hud, false, ps);
   }

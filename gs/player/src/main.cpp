@@ -29,6 +29,7 @@
 #include "mabur/dvr_name.h"
 #include "mabur/osd_rec.h"
 #include "mabur/raw_dvr.h"
+#include "gs_compact.h"
 #include "gs_font.h"
 #include "arm_record.h"
 #include "gs_metrics.h"
@@ -109,50 +110,6 @@ uint64_t mono_ms() {
       std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now().time_since_epoch())
           .count());
-}
-
-std::string build_gs_srt_line(const maburplay::GsSnapshot* snap, bool gs_stale,
-                              const maburplay::GsPlayerState& ps) {
-  mabur::GsSrtFields f;
-  if (snap && !gs_stale) {
-    f.channel = snap->channel;
-    f.scan_auto = snap->scan_auto;
-    f.hopped = snap->hopped;
-    f.key_mismatch = snap->key_mismatch;
-    f.version_mismatch = snap->version_mismatch;
-    f.mcs = snap->mcs;
-    f.bw = snap->bw;
-    f.air_pct = snap->air_pct;
-    for (size_t i = 0; i < snap->cards.size() && i < static_cast<size_t>(maburplay::kMaxCards);
-         ++i) {
-      const auto& c = snap->cards[i];
-      f.rssi_dbm.push_back(c.heard ? c.rssi_dbm : std::nullopt);
-      f.snr_db.push_back(c.heard ? c.snr_db : std::nullopt);
-    }
-    f.soc_temp_c = snap->soc_temp_c;
-    if (snap->uplink == maburplay::GsUplink::kDead) {
-      f.uplink_dead = true;
-    } else if (snap->uplink == maburplay::GsUplink::kOk ||
-               snap->uplink == maburplay::GsUplink::kLow ||
-               snap->uplink == maburplay::GsUplink::kStale) {
-      f.uplink_pct = snap->uplink_pct;
-    }
-    f.pre_loss_pct = snap->pre_loss_pct;
-    f.post_loss_pct = snap->post_loss_pct;
-  }
-  if (ps.mbps > 0.0 || ps.vid_w > 0) f.mbps = ps.mbps;
-  f.vid_w = ps.vid_w;
-  f.vid_h = ps.vid_h;
-  if (ps.fps > 0.0 || ps.vid_w > 0) f.fps = ps.fps;
-  f.rate_mismatch = ps.rate_mismatch;
-  f.src_hz = ps.src_hz;
-  f.panel_hz = ps.panel_hz;
-  if (ps.fps > 0.0 || ps.jitter_ms > 0.0) f.jitter_ms = ps.jitter_ms;
-  if (ps.lat_valid) {
-    f.lat_p50_ms = ps.lat_p50_e2e_ms;
-    f.lat_p99_ms = ps.lat_e2e_ms;
-  }
-  return mabur::format_gs_srt_line(f);
 }
 
 // Microsecond twin, for the stamps and marks that feed microsecond
@@ -1585,12 +1542,9 @@ int main(int argc, char** argv) {
   // Raw-mode recorder (common/raw_dvr.h): sync gate + params + mux. Its
   // Error state is what the GS overlay's REC "broken" reads.
   mabur::RawDvr dvr;
+  // shortcut: GS `.osd` headers always stamp BTFL; carry the FC variant over
+  // the link if INAV/ArduPilot users need GS sidecar headers stamped.
   mabur::RawSidecar raw_sidecar;
-  uint64_t raw_sidecar_frags = 0;
-  auto close_raw_sidecar = [&](bool durable) {
-    raw_sidecar.close(mono_ms(), durable);
-    raw_sidecar_frags = 0;
-  };
   // A coded-size change mid-recording (the drone picked a new camera mode)
   // seals the current file and rolls to the next namer-assigned one rather
   // than erroring the recording out.
@@ -1667,7 +1621,7 @@ int main(int argc, char** argv) {
       // file -- the raw path only opens on the next parameter-set AU (~2 s),
       // so a quick START->STOP lands before any file exists.
       const unsigned long long n = dvr.samples();
-      close_raw_sidecar(/*durable=*/true);
+      raw_sidecar.close(mono_ms(), /*durable=*/false);
       dvr.stop();
       std::fprintf(stderr, "maburplay: rec: STOP (%llu samples)\n", n);
       return;
@@ -1712,23 +1666,7 @@ int main(int argc, char** argv) {
     // parameter-set AU) and ignores AUs while not armed.
     if (rec_on && !burned_mode && rec_gs && !n.au.empty()) {
       dvr.feed(n.au.data(), n.au.size(), n.meta.pts_us, n.decodable);
-      if (dvr.state() == mabur::RawDvr::State::Recording) {
-        const uint64_t t_ms = mono_ms();
-        if (!raw_sidecar.is_open()) {
-          raw_sidecar.open(dvr.path(), t_ms);
-          raw_sidecar_frags = dvr.fragments();
-        } else if (dvr.path() != raw_sidecar.mp4_path()) {
-          raw_sidecar.close(t_ms, /*durable=*/true);
-          raw_sidecar.open(dvr.path(), t_ms);
-          raw_sidecar_frags = dvr.fragments();
-        }
-        if (dvr.fragments() != raw_sidecar_frags) {
-          raw_sidecar_frags = dvr.fragments();
-          raw_sidecar.sync();
-        }
-      } else if (dvr.state() == mabur::RawDvr::State::Error && raw_sidecar.is_open()) {
-        close_raw_sidecar(/*durable=*/false);
-      }
+      raw_sidecar.follow(dvr, mono_ms());
     }
   };
   maburplay::FeedLoop* feed_ptr = nullptr;
@@ -1825,7 +1763,7 @@ int main(int argc, char** argv) {
 
   if (oneshot) {
     ring.oneshot_drain();
-    close_raw_sidecar(/*durable=*/true);
+    raw_sidecar.close(mono_ms(), /*durable=*/false);
     dvr.stop();
     std::printf(
         "{\"delivered\":%llu,\"dropped_enhance_incomplete\":%llu,"
@@ -1945,7 +1883,7 @@ int main(int argc, char** argv) {
     // cleanliness" rather than a false pass.
     const uint64_t errors_after_sync_3s = error_count - errors_at_3s;
 
-    close_raw_sidecar(/*durable=*/true);
+    raw_sidecar.close(mono_ms(), /*durable=*/false);
     dvr.stop();
     std::printf(
         "{\"frames\":%llu,\"fps\":%.2f,\"fps_active\":%.2f,\"info_changes\":%llu,"
@@ -3157,7 +3095,7 @@ int main(int argc, char** argv) {
         gs_needs_render = true;
       }
       if (gs_polled) {
-        raw_sidecar.on_srt(build_gs_srt_line(&gs_src->snapshot(), gs_stale, gs_ps), now_ms);
+        raw_sidecar.on_srt(maburplay::gs_srt_line(gs_src->snapshot(), gs_stale, gs_ps), now_ms);
       }
 
       // Same one-shot diagnostic as the MSP intake's, and for the same
@@ -3264,7 +3202,7 @@ int main(int argc, char** argv) {
           gs_ps.rec.vtx = leg.leg;
           gs_ps.rec.vtx_elapsed_s = leg.elapsed_s;
         }
-        raw_sidecar.on_srt(build_gs_srt_line(&gs_src->snapshot(), gs_stale, gs_ps), now_ms);
+        raw_sidecar.on_srt(maburplay::gs_srt_line(gs_src->snapshot(), gs_stale, gs_ps), now_ms);
 
       }
     }
@@ -3714,7 +3652,7 @@ int main(int argc, char** argv) {
           L.anchor_ok ? "ok" : "warm");
   }
 #endif
-  close_raw_sidecar(/*durable=*/true);
+  raw_sidecar.close(mono_ms(), /*durable=*/false);
   dvr.stop();
   return 0;
 }
