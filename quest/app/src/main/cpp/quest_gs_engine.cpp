@@ -122,6 +122,9 @@ class AsyncDvr {
       }
       if (outPath) *outPath = nextPath;
       if (onRollClosed_ && !prevName.empty() && sealedBytes > 0) {
+        // The callback publishes the old files and deletes the originals, so
+        // the sidecars must be complete first.
+        sidecar_.close(nowUs() / 1000);
         onRollClosed_(prevName, sealedBytes);
       }
       return sink;
@@ -134,6 +137,9 @@ class AsyncDvr {
       queue_.clear();
       osdQueue_.clear();
       srtQueue_.clear();
+      // Seed the sidecar with what is on screen now.
+      if (haveLatestOsd_) osdQueue_.push_back(latestOsd_);
+      if (!latestSrt_.empty()) srtQueue_.push_back(SrtItem{nowUs() / 1000, latestSrt_});
       bytes_.store(0, std::memory_order_relaxed);
       err_.store(lrecErrCode(dvr_), std::memory_order_relaxed);
       state_.store(static_cast<int>(dvr_.state()), std::memory_order_relaxed);
@@ -193,7 +199,7 @@ class AsyncDvr {
       cv_.notify_all();
     }
     if (worker_.joinable()) worker_.join();
-    sidecar_.close(nowUs() / 1000, /*durable=*/false);
+    sidecar_.close(nowUs() / 1000);
     outErr = lrecErrCode(dvr_);
     outBytes = dvr_.bytes();
     {
@@ -255,40 +261,20 @@ class AsyncDvr {
         srts.swap(srtQueue_);
       }
 
-      for (const Item& item : items) {
-        dvr_.feed(item.data.data(), item.data.size(), item.ptsUs, item.complete);
-        bytes_.store(dvr_.bytes(), std::memory_order_relaxed);
-        err_.store(lrecErrCode(dvr_), std::memory_order_relaxed);
-        state_.store(static_cast<int>(dvr_.state()), std::memory_order_relaxed);
-
-        const uint64_t nowMs = nowUs() / 1000;
-        const bool openingOrRolling =
-            dvr_.state() == mabur::RawDvr::State::Recording &&
-            (!sidecar_.is_open() || dvr_.path() != sidecar_.mp4_path());
-        if (openingOrRolling) {
-          OsdItem cachedOsd;
-          bool haveOsd = false;
-          std::string cachedSrt;
-          {
-            std::lock_guard<std::mutex> lk(mu_);
-            haveOsd = haveLatestOsd_;
-            if (haveOsd) cachedOsd = latestOsd_;
-            cachedSrt = latestSrt_;
-          }
-          if (sidecar_.is_open()) sidecar_.close(nowMs, /*durable=*/false);
-          if (haveOsd) {
-            sidecar_.on_osd(cachedOsd.rows, cachedOsd.cols, cachedOsd.cells.data(), cachedOsd.nowMs);
-          }
-          if (!cachedSrt.empty()) sidecar_.on_srt(cachedSrt, nowMs);
-        }
-        sidecar_.follow(dvr_, nowMs);
-      }
-
+      // Before the video: a file opened below starts with the latest of these.
       for (const OsdItem& o : osds) {
         sidecar_.on_osd(o.rows, o.cols, o.cells.data(), o.nowMs);
       }
       for (const SrtItem& s : srts) {
         sidecar_.on_srt(s.line, s.nowMs);
+      }
+
+      for (const Item& item : items) {
+        dvr_.feed(item.data.data(), item.data.size(), item.ptsUs, item.complete);
+        bytes_.store(dvr_.bytes(), std::memory_order_relaxed);
+        err_.store(lrecErrCode(dvr_), std::memory_order_relaxed);
+        state_.store(static_cast<int>(dvr_.state()), std::memory_order_relaxed);
+        sidecar_.follow(dvr_, nowUs() / 1000);
       }
     }
   }
@@ -974,13 +960,8 @@ void QuestGsEngine::run(StartOpts opts) {
   osd.feed_open();
   const auto emitScreen = [&] {
     const mabur::MspScreen& sc = osd.screen();
-    std::vector<uint16_t> cells(static_cast<size_t>(sc.rows()) * static_cast<size_t>(sc.cols()));
-    for (int r = 0; r < sc.rows(); ++r)
-      for (int c = 0; c < sc.cols(); ++c)
-        cells[static_cast<size_t>(r) * static_cast<size_t>(sc.cols()) + static_cast<size_t>(c)] =
-            sc.cell(r, c);
-    dvr.onOsd(sc.rows(), sc.cols(), cells.data(), nowUs() / 1000);
-    if (cb_.onOsd) cb_.onOsd(sc.rows(), sc.cols(), cells.data());
+    dvr.onOsd(sc.rows(), sc.cols(), sc.cells().data(), nowUs() / 1000);
+    if (cb_.onOsd) cb_.onOsd(sc.rows(), sc.cols(), sc.cells().data());
   };
 
   maburgs::EngineIo io;

@@ -296,7 +296,8 @@ class GsCompactBar final : public GsLayer {
 };
 
 // Formats the compact bar's 13 telemetry items into a two-row plain-text cue
-// for companion `.srt` sidecar files (Row 0 link, Row 1 picture).
+// for companion `.srt` sidecar files (Row 0 link, Row 1 picture). While
+// `stale`, link items read "--"; player-measured ones stay.
 std::string gs_srt_line(const GsSnapshot& snap, bool stale, const GsPlayerState& ps);
 
 }  // namespace maburplay

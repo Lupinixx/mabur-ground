@@ -1621,7 +1621,7 @@ int main(int argc, char** argv) {
       // file -- the raw path only opens on the next parameter-set AU (~2 s),
       // so a quick START->STOP lands before any file exists.
       const unsigned long long n = dvr.samples();
-      raw_sidecar.close(mono_ms(), /*durable=*/false);
+      raw_sidecar.close(mono_ms());
       dvr.stop();
       std::fprintf(stderr, "maburplay: rec: STOP (%llu samples)\n", n);
       return;
@@ -1763,7 +1763,7 @@ int main(int argc, char** argv) {
 
   if (oneshot) {
     ring.oneshot_drain();
-    raw_sidecar.close(mono_ms(), /*durable=*/false);
+    raw_sidecar.close(mono_ms());
     dvr.stop();
     std::printf(
         "{\"delivered\":%llu,\"dropped_enhance_incomplete\":%llu,"
@@ -1883,7 +1883,7 @@ int main(int argc, char** argv) {
     // cleanliness" rather than a false pass.
     const uint64_t errors_after_sync_3s = error_count - errors_at_3s;
 
-    raw_sidecar.close(mono_ms(), /*durable=*/false);
+    raw_sidecar.close(mono_ms());
     dvr.stop();
     std::printf(
         "{\"frames\":%llu,\"fps\":%.2f,\"fps_active\":%.2f,\"info_changes\":%llu,"
@@ -3652,7 +3652,7 @@ int main(int argc, char** argv) {
           L.anchor_ok ? "ok" : "warm");
   }
 #endif
-  raw_sidecar.close(mono_ms(), /*durable=*/false);
+  raw_sidecar.close(mono_ms());
   dvr.stop();
   return 0;
 }

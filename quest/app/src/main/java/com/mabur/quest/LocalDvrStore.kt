@@ -13,7 +13,6 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 
 class LocalDvrStore(private val context: Context) {
     companion object {
@@ -112,21 +111,20 @@ class LocalDvrStore(private val context: Context) {
         return listOf("$base.osd", "$base.srt")
     }
 
+    private fun copyInto(src: File, uri: Uri) {
+        val out = context.contentResolver.openOutputStream(uri)
+            ?: throw IllegalStateException("openOutputStream returned null")
+        out.use { dst ->
+            src.inputStream().use { input -> input.copyTo(dst, 256 * 1024) }
+        }
+    }
+
     fun publishToGallery(name: String): Uri? {
         val src = fileFor(name)
         if (!src.exists() || src.length() == 0L) return null
         val uri = createMediaStoreEntry(src.name) ?: return null
         return try {
-            val out = if (uri.scheme == "file") {
-                val path = uri.path ?: throw IllegalStateException("file URI missing path")
-                FileOutputStream(File(path))
-            } else {
-                context.contentResolver.openOutputStream(uri)
-                    ?: throw IllegalStateException("openOutputStream returned null")
-            }
-            out.use { dst ->
-                src.inputStream().use { input -> input.copyTo(dst, 256 * 1024) }
-            }
+            copyInto(src, uri)
             finishMediaStoreEntry(uri, true)
             src.delete()
             Log.i(TAG, "Published ${src.name} to $activeRelativeDir")
@@ -146,29 +144,19 @@ class LocalDvrStore(private val context: Context) {
         val src = fileFor(safe)
         if (!src.exists() || src.length() == 0L) return
 
-        val targets = listOf(
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI to PRIMARY_RELATIVE_DIR,
-            MediaStore.Files.getContentUri("external") to PRIMARY_RELATIVE_DIR
-        )
-        for ((collection, relDir) in targets) {
-            var inserted: Uri? = null
+        val uri = insertMediaStore(MediaStore.Downloads.EXTERNAL_CONTENT_URI, safe, mimeType, PRIMARY_RELATIVE_DIR)
+        if (uri != null) {
             try {
-                inserted = insertMediaStore(collection, safe, mimeType, relDir) ?: continue
-                val out = context.contentResolver.openOutputStream(inserted)
-                    ?: throw IllegalStateException("openOutputStream returned null")
-                out.use { dst ->
-                    src.inputStream().use { input -> input.copyTo(dst, 64 * 1024) }
-                }
+                copyInto(src, uri)
+                // Not finishMediaStoreEntry: it swallows a failed commit, and the original goes next.
                 val commit = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                context.contentResolver.update(inserted, commit, null, null)
+                context.contentResolver.update(uri, commit, null, null)
                 src.delete()
-                Log.i(TAG, "Published sidecar $safe to $relDir")
+                Log.i(TAG, "Published sidecar $safe to $PRIMARY_RELATIVE_DIR")
                 return
             } catch (e: Exception) {
-                Log.w(TAG, "MediaStore sidecar publish failed for $relDir/$safe: ${e.message}")
-                if (inserted != null) {
-                    try { context.contentResolver.delete(inserted, null, null) } catch (_: Exception) {}
-                }
+                Log.w(TAG, "MediaStore sidecar publish failed for $safe: ${e.message}")
+                finishMediaStoreEntry(uri, false)
             }
         }
         Log.w(TAG, "Keeping sidecar $safe in staging at ${src.absolutePath}")
@@ -203,18 +191,17 @@ class LocalDvrStore(private val context: Context) {
             if (sf.exists()) sf.delete()
             val sLegacy = File(legacyVideoShotsDir(), sidecar)
             if (sLegacy.exists()) sLegacy.delete()
-            deleteMediaStoreFile(MediaStore.Downloads.EXTERNAL_CONTENT_URI, sidecar)
-            deleteMediaStoreFile(MediaStore.Files.getContentUri("external"), sidecar)
+            deleteSidecarRow(sidecar)
         }
     }
 
-    private fun deleteMediaStoreFile(collection: Uri, safeName: String) {
+    private fun deleteSidecarRow(safeName: String) {
         try {
             val sel = "(${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?) AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
             val args = arrayOf("$PRIMARY_RELATIVE_DIR%", "$LEGACY_VIDEOSHOTS_DIR%", "$LEGACY_MOVIES_DIR%", safeName)
-            context.contentResolver.delete(collection, sel, args)
+            context.contentResolver.delete(MediaStore.Files.getContentUri("external"), sel, args)
         } catch (e: Exception) {
-            Log.w(TAG, "deleteMediaStoreFile failed for $safeName: ${e.message}")
+            Log.w(TAG, "deleteSidecarRow failed for $safeName: ${e.message}")
         }
     }
 

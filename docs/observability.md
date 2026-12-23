@@ -1196,7 +1196,8 @@ in whichever `dvr.mode` is configured:
   In `maburplay`, raw mode also writes companion `record-NNNN.osd`
   (Walksnail/`msposd`-compatible FC DisplayPort grid) and `record-NNNN.srt`
   (GS link/video telemetry) sidecar files alongside each MP4, rolling and
-  closing with it. GS `.osd` headers always stamp `BTFL` because the FC
+  closing with it. While the stats feed is stale the `.srt` link items
+  read `--`. GS `.osd` headers always stamp `BTFL` because the FC
   firmware variant is not carried over the link (only the drone's onboard
   VTX `.osd` queries `MSP_FC_VARIANT`).
   Older raw files that open on a non-IRAP need repair — see

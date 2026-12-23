@@ -1305,6 +1305,11 @@ TEST(gs_srt_line_matches_compact_bar) {
         "CH:149 MCS:5/20 Air:62% RSSI:-70/-72dBm SNR:22/20dB Temp:41C UL:95%\n"
         "Bitrate:8.1Mbps Res:720p FPS:60 Jit:5.2ms Delay:45/78ms Loss:0.3/0.0%");
 
+  // A quiet sideport: link items go blank, player-measured ones stay.
+  CHECK(gs_srt_line(s, true, ps) ==
+        "CH:-- MCS:-- Air:-- RSSI:-- SNR:-- Temp:-- UL:--\n"
+        "Bitrate:8.1Mbps Res:720p FPS:60 Jit:5.2ms Delay:45/78ms Loss:--");
+
   // Auto-scan, hop, KEY?/UPD?, uplink dead/idle, rate mismatch, missing values omit units.
   s.scan_auto = true;
   s.hopped = true;

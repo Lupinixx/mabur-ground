@@ -121,10 +121,6 @@ std::string join_cards_value(const GsSnapshot& snap, bool snr) {
   return out;
 }
 
-std::string join_cards(const char* icon, const GsSnapshot& snap, bool snr) {
-  return tag(icon) + join_cards_value(snap, snr);
-}
-
 struct CompactValue {
   std::string text;
   uint32_t rgb = tok::kTextPrimary;
@@ -745,29 +741,35 @@ std::string gs_srt_line(const GsSnapshot& snap, bool stale, const GsPlayerState&
     GsBarField id;
     const char* label;
     const char* unit;
+    bool link;  // from the stats feed, not measured by the player
   };
   static const SrtSpec kSpecs[] = {
-      {GsBarField::kCh,      "CH:",      ""},
-      {GsBarField::kMcs,     "MCS:",     ""},
-      {GsBarField::kAir,     "Air:",     ""},
-      {GsBarField::kRssi,    "RSSI:",    "dBm"},
-      {GsBarField::kSnr,     "SNR:",     "dB"},
-      {GsBarField::kTemp,    "Temp:",    "C"},
-      {GsBarField::kUplink,  "UL:",      ""},
-      {GsBarField::kBitrate, "Bitrate:", "Mbps"},
-      {GsBarField::kRes,     "Res:",     ""},
-      {GsBarField::kFps,     "FPS:",     ""},
-      {GsBarField::kJit,     "Jit:",     "ms"},
-      {GsBarField::kLat,     "Delay:",   "ms"},
-      {GsBarField::kLoss,    "Loss:",    "%"},
+      {GsBarField::kCh,      "CH:",      "", true},
+      {GsBarField::kMcs,     "MCS:",     "", true},
+      {GsBarField::kAir,     "Air:",     "", true},
+      {GsBarField::kRssi,    "RSSI:",    "dBm", true},
+      {GsBarField::kSnr,     "SNR:",     "dB", true},
+      {GsBarField::kTemp,    "Temp:",    "C", true},
+      {GsBarField::kUplink,  "UL:",      "", true},
+      {GsBarField::kBitrate, "Bitrate:", "Mbps", false},
+      {GsBarField::kRes,     "Res:",     "", false},
+      {GsBarField::kFps,     "FPS:",     "", false},
+      {GsBarField::kJit,     "Jit:",     "ms", false},
+      {GsBarField::kLat,     "Delay:",   "ms", false},
+      {GsBarField::kLoss,    "Loss:",    "%", true},
   };
   std::string rows[2];
   for (const SrtSpec& sp : kSpecs) {
     const int r = GsCompactBar::row_of(sp.id);
     if (r < 0 || r >= 2) continue;
-    const CompactValue cv = format_compact_value(snap, stale, ps, sp.id);
     if (!rows[r].empty()) rows[r].push_back(' ');
     rows[r] += sp.label;
+    // The bar dims a stale link value; plain text cannot, so it drops it.
+    if (stale && sp.link) {
+      rows[r] += "--";
+      continue;
+    }
+    const CompactValue cv = format_compact_value(snap, stale, ps, sp.id);
     rows[r] += cv.text;
     if (cv.has_val && sp.unit[0] != '\0') rows[r] += sp.unit;
   }
