@@ -1,7 +1,7 @@
 // Shared video + ColorTrans + OSD + SRT frame compositor for live preview and export.
 import { ColorTransGl } from './colortrans.js';
 import { atlasRect, cellRect, isBlank } from './osd.js';
-import { OSD_GRID_COLS } from './dvr_osd_parse.js';
+import { OSD_GRID_ROWS, OSD_GRID_COLS } from './dvr_osd_parse.js';
 import { drawGsCompactBar, GS_TOK } from './gs_compact_draw.js';
 
 function createGlCanvas(width, height) {
@@ -76,9 +76,11 @@ export class DvrCompositor {
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    for (let r = 0; r < rows; r++) {
+    const drawRows = Math.min(rows, OSD_GRID_ROWS);
+    const drawCols = Math.min(cols, OSD_GRID_COLS);
+    for (let r = 0; r < drawRows; r++) {
       const rowBase = r * OSD_GRID_COLS;
-      for (let c = 0; c < cols; c++) {
+      for (let c = 0; c < drawCols; c++) {
         const cell = cells[rowBase + c];
         if (isBlank(cell)) continue;
         const s = atlasRect(cell);

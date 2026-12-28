@@ -1,6 +1,7 @@
 // Fast-start standard MP4 muxer (ftyp + moov + mdat) for WebCodecs H.265 and H.264.
 
 const DEFAULT_TIMESCALE = 90000;
+const PAYLOAD_BLOB_CHUNK_BYTES = 4 * 1024 * 1024;
 
 class BoxBuilder {
   constructor() {
@@ -65,146 +66,6 @@ class BoxBuilder {
   }
 }
 
-export function isAnnexB(data) {
-  if (!data || data.byteLength < 4) return false;
-  return (data[0] === 0 && data[1] === 0 && data[2] === 1) ||
-    (data[0] === 0 && data[1] === 0 && data[2] === 0 && data[3] === 1);
-}
-
-// Split Annex-B byte stream into individual NAL units (without start codes).
-export function splitAnnexBNals(data) {
-  const nals = [];
-  const n = data.byteLength;
-  let i = 0;
-  let nalStart = -1;
-
-  while (i < n) {
-    let scLen = 0;
-    if (i + 2 < n && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
-      scLen = 3;
-    } else if (i + 3 < n && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) {
-      scLen = 4;
-    }
-    if (scLen > 0) {
-      if (nalStart >= 0 && i > nalStart) {
-        nals.push(data.subarray(nalStart, i));
-      }
-      i += scLen;
-      nalStart = i;
-    } else {
-      i++;
-    }
-  }
-  if (nalStart >= 0 && n > nalStart) {
-    nals.push(data.subarray(nalStart, n));
-  }
-  return nals;
-}
-
-export function annexBToLengthPrefixed(data) {
-  const nals = splitAnnexBNals(data);
-  let total = 0;
-  for (const nal of nals) total += 4 + nal.byteLength;
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const nal of nals) {
-    const len = nal.byteLength;
-    out[off] = (len >>> 24) & 0xff;
-    out[off + 1] = (len >>> 16) & 0xff;
-    out[off + 2] = (len >>> 8) & 0xff;
-    out[off + 3] = len & 0xff;
-    out.set(nal, off + 4);
-    off += 4 + len;
-  }
-  return out;
-}
-
-// Build a minimal AVCDecoderConfigurationRecord (avcC) from Annex-B SPS/PPS NALs
-// as a fallback if a WebCodecs encoder omits metadata.decoderConfig.description.
-export function buildAvcCFromAnnexB(data) {
-  const nals = splitAnnexBNals(data);
-  let sps = null;
-  let pps = null;
-  for (const nal of nals) {
-    const type = nal[0] & 0x1f;
-    if (type === 7 && !sps) sps = nal;
-    else if (type === 8 && !pps) pps = nal;
-  }
-  if (!sps || sps.byteLength < 4 || !pps) return null;
-
-  const b = new BoxBuilder();
-  b.u8(1);        // configurationVersion
-  b.u8(sps[1]);   // AVCProfileIndication
-  b.u8(sps[2]);   // profile_compatibility
-  b.u8(sps[3]);   // AVCLevelIndication
-  b.u8(0xff);     // lengthSizeMinusOne = 3 (4-byte NAL length)
-  b.u8(0xe1);     // numOfSequenceParameterSets = 1
-  b.u16(sps.byteLength);
-  b.bytes(sps);
-  b.u8(1);        // numOfPictureParameterSets = 1
-  b.u16(pps.byteLength);
-  b.bytes(pps);
-  return b.toUint8Array();
-}
-
-// Remove ISO 14496-10/H.265 emulation_prevention_three_byte (00 00 03 -> 00 00).
-function nalToRbsp(nal) {
-  const out = [];
-  let zeros = 0;
-  for (let i = 0; i < nal.byteLength; i++) {
-    const b = nal[i];
-    if (zeros >= 2 && b === 3) {
-      zeros = 0;
-      continue;
-    }
-    out.push(b);
-    zeros = b === 0 ? zeros + 1 : 0;
-  }
-  return new Uint8Array(out);
-}
-
-// Build an HEVCDecoderConfigurationRecord (hvcC) from Annex-B VPS/SPS/PPS NALs
-// as a fallback when a WebCodecs encoder emits Annex-B without hvcC.
-export function buildHvcCFromAnnexB(data) {
-  const nals = splitAnnexBNals(data);
-  let vps = null;
-  let sps = null;
-  let pps = null;
-  for (const nal of nals) {
-    const type = (nal[0] >> 1) & 0x3f;
-    if (type === 32 && !vps) vps = nal;
-    else if (type === 33 && !sps) sps = nal;
-    else if (type === 34 && !pps) pps = nal;
-  }
-  if (!vps || !sps || !pps) return null;
-
-  const vpsRbsp = nalToRbsp(vps);
-  const ptlOff = vpsRbsp.byteLength >= 18 ? 6 : -1;
-  const b = new BoxBuilder();
-  b.u8(1); // configurationVersion
-  if (ptlOff >= 0) {
-    b.bytes(vpsRbsp.subarray(ptlOff, ptlOff + 12)); // profile_space/tier/profile, compat(4), constraints(6), level
-  } else {
-    b.u8(0x01); b.u32(0x60000000); b.u32(0x90000000); b.u16(0); b.u8(120);
-  }
-  b.u16(0xf000); // min_spatial_segmentation_idc
-  b.u8(0xfc);    // parallelismType
-  b.u8(0xfd);    // chromaFormat (4:2:0)
-  b.u8(0xf8);    // bitDepthLumaMinus8
-  b.u8(0xf8);    // bitDepthChromaMinus8
-  b.u16(0);      // avgFrameRate
-  b.u8(0x0f);    // constantFrameRate=0, numTemporalLayers=1, temporalIdNested=1, lengthSizeMinusOne=3 (4 bytes)
-  b.u8(3);       // numOfArrays: VPS, SPS, PPS
-
-  for (const [nalType, nal] of [[32, vps], [33, sps], [34, pps]]) {
-    b.u8(0x80 | (nalType & 0x3f)); // array_completeness=1 | nal_unit_type
-    b.u16(1);                      // numNalus
-    b.u16(nal.byteLength);
-    b.bytes(nal);
-  }
-  return b.toUint8Array();
-}
-
 function putUnityMatrix(b) {
   b.u32(0x00010000); b.u32(0); b.u32(0);
   b.u32(0); b.u32(0x00010000); b.u32(0);
@@ -212,36 +73,46 @@ function putUnityMatrix(b) {
 }
 
 export class Mp4Muxer {
-  constructor({ width, height, codecType = 'avc1', description = null, timescale = DEFAULT_TIMESCALE }) {
+  constructor({
+    width,
+    height,
+    codecType = 'avc1',
+    description = null,
+    timescale = DEFAULT_TIMESCALE,
+    blobChunkBytes = PAYLOAD_BLOB_CHUNK_BYTES,
+  }) {
     this.width = width;
     this.height = height;
     this.codecType = codecType === 'hev1' || codecType === 'hvc1' ? 'hvc1' : 'avc1';
     this.description = description ? new Uint8Array(description) : null;
     this.timescale = timescale;
+    this.blobChunkBytes = Math.max(1, blobChunkBytes);
     this.samples = [];
-    this.samplePayloads = [];
+    this.payloadBlobs = [];
+    this.pendingPayloads = [];
+    this.pendingBytes = 0;
     this.totalPayloadBytes = 0;
+  }
+
+  _flushPendingPayloads() {
+    if (this.pendingPayloads.length === 0) return;
+    this.payloadBlobs.push(new Blob(this.pendingPayloads));
+    this.pendingPayloads = [];
+    this.pendingBytes = 0;
   }
 
   addSample(rawBytes, timestampUs, durationUs, isKey, decoderConfigDescription = null) {
     if (decoderConfigDescription && !this.description) {
       this.description = decoderConfigDescription instanceof Uint8Array
-        ? new Uint8Array(decoderConfigDescription)
-        : new Uint8Array(decoderConfigDescription);
+        ? decoderConfigDescription.slice()
+        : new Uint8Array(decoderConfigDescription).slice();
     }
 
-    let payload = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
-    if (isAnnexB(payload)) {
-      if (!this.description) {
-        this.description = this.codecType === 'hvc1'
-          ? buildHvcCFromAnnexB(payload)
-          : buildAvcCFromAnnexB(payload);
-      }
-      payload = annexBToLengthPrefixed(payload);
-    } else if (payload.byteLength > 0) {
-      // Detach a standalone copy so callers reusing scratch buffers are safe.
-      payload = new Uint8Array(payload);
-    }
+    // Encoder is configured with length-prefixed avc/hevc format; copy verbatim
+    // so callers reusing scratch buffers are safe and lengths like 0x000001xx are never misread.
+    const payload = rawBytes instanceof Uint8Array
+      ? rawBytes.slice()
+      : new Uint8Array(rawBytes).slice();
 
     this.samples.push({
       size: payload.byteLength,
@@ -249,8 +120,12 @@ export class Mp4Muxer {
       durationUs: Math.max(1, durationUs || 0),
       isKey: !!isKey,
     });
-    this.samplePayloads.push(payload);
+    this.pendingPayloads.push(payload);
+    this.pendingBytes += payload.byteLength;
     this.totalPayloadBytes += payload.byteLength;
+    if (this.pendingBytes >= this.blobChunkBytes) {
+      this._flushPendingPayloads();
+    }
   }
 
   _buildLayout() {
@@ -494,8 +369,9 @@ export class Mp4Muxer {
     }
     const mdatHeaderBytes = mdatHeader.toUint8Array();
 
+    this._flushPendingPayloads();
     return {
-      parts: [ftypBytes, moovBytes, mdatHeaderBytes, ...this.samplePayloads],
+      parts: [ftypBytes, moovBytes, mdatHeaderBytes, ...this.payloadBlobs],
       byteLength: ftypBytes.byteLength + moovBytes.byteLength + mdatHeaderBytes.byteLength + this.totalPayloadBytes,
     };
   }
@@ -506,14 +382,8 @@ export class Mp4Muxer {
     return { blob, byteLength, sampleCount: this.samples.length };
   }
 
-  finalizeBytes() {
-    const { parts, byteLength } = this._buildLayout();
-    const out = new Uint8Array(byteLength);
-    let off = 0;
-    for (const p of parts) {
-      out.set(p, off);
-      off += p.byteLength;
-    }
-    return out;
+  async finalizeBytes() {
+    const { blob } = this.finalize();
+    return new Uint8Array(await blob.arrayBuffer());
   }
 }

@@ -11,6 +11,7 @@ export const OSD_GRIDS = Object.freeze([
   { id: 'auto', label: 'Auto', rows: 0, cols: 0 },
   { id: '50x18', label: '50×18 (HD)', rows: 18, cols: 50 },
   { id: '53x20', label: '53×20 (Walksnail)', rows: 20, cols: 53 },
+  { id: '60x22', label: '60×22 (HD+)', rows: 22, cols: 60 },
   { id: '30x16', label: '30×16 (SD)', rows: 16, cols: 30 },
 ]);
 

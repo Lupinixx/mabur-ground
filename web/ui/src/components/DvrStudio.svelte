@@ -68,6 +68,7 @@
   let wcCanvas = null;
   let wcCtx = null;
   let wcReqId = 0;
+  let wcBusy = false;
   let wcRaf = 0;
   let wcPlayingLastWall = 0;
   let rvfcId = 0;
@@ -112,6 +113,7 @@
   }
 
   async function loadAtlasFor(id) {
+    if (exporting) return;
     atlasError = '';
     try {
       const file = fontFile(fontList, id);
@@ -182,6 +184,7 @@
   async function decodeWcFrameAt(targetSec) {
     if (!demuxed || typeof VideoDecoder === 'undefined') return;
     const req = ++wcReqId;
+    wcBusy = true;
     const targetUs = Math.round(targetSec * 1_000_000);
     const { decodeStartIdx } = selectTrimSamples(demuxed.samples, targetUs, targetUs);
 
@@ -217,7 +220,6 @@
         codec: demuxed.codec,
         codedWidth: demuxed.width,
         codedHeight: demuxed.height,
-        hardwareAcceleration: 'prefer-hardware',
         ...(demuxed.description ? { description: demuxed.description } : {}),
       });
       for (let i = decodeStartIdx; i <= endIdx; i++) {
@@ -239,6 +241,7 @@
     } catch {
       // Ignore transient seek cancellations.
     } finally {
+      if (req === wcReqId) wcBusy = false;
       bestFrame?.close();
       try { if (decoder.state !== 'closed') decoder.close(); } catch { /* ignore */ }
     }
@@ -275,7 +278,7 @@
       playing = false;
     }
     currentTime = next;
-    decodeWcFrameAt(next);
+    if (!wcBusy || !playing) decodeWcFrameAt(next);
     if (playing) wcRaf = requestAnimationFrame(stepWcPlayback);
   }
 
@@ -338,6 +341,19 @@
   }
 
   async function loadVideoFile(file) {
+    wcReqId++;
+    wcBusy = false;
+    const newStem = baseStem(file.name).toLowerCase();
+    if (!osdFile || baseStem(osdFile.name).toLowerCase() !== newStem) {
+      osdFile = null;
+      osdParsed = null;
+      osdError = '';
+    }
+    if (!srtFile || baseStem(srtFile.name).toLowerCase() !== newStem) {
+      srtFile = null;
+      srtParsed = null;
+      srtError = '';
+    }
     demuxError = '';
     demuxLoading = true;
     exportError = '';
@@ -403,7 +419,7 @@
   }
 
   async function handleFiles(fileList) {
-    if (!fileList || fileList.length === 0) return;
+    if (exporting || !fileList || fileList.length === 0) return;
     for (const f of fileList) {
       const low = f.name.toLowerCase();
       if (low.endsWith('.osd')) await loadOsdFile(f);
@@ -425,7 +441,7 @@
   }
 
   function startTimelineDrag(kind, e) {
-    if (!videoReady) return;
+    if (!videoReady || exporting) return;
     e.stopPropagation();
     e.preventDefault();
     activeDrag = kind;
@@ -451,7 +467,7 @@
   function onKeyDown(e) {
     const tag = e.target?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-    if (!videoReady) return;
+    if (!videoReady || exporting) return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     else if (e.code === 'ArrowLeft') { e.preventDefault(); stepFrame(-1); }
     else if (e.code === 'ArrowRight') { e.preventDefault(); stepFrame(1); }
@@ -480,6 +496,7 @@
     if (playing) togglePlay();
     exportProgress = { phase: 'starting', percent: 0, framesDone: 0, totalFrames: 0, fps: 0, realtimeFactor: 0, etaSec: 0 };
     exportAbort = new AbortController();
+    const sourceVideoName = videoFile?.name || 'mabur_dvr';
 
     try {
       const res = await transcodeDvr({
@@ -501,7 +518,7 @@
         onProgress: (p) => { exportProgress = p; },
       });
 
-      const stem = baseStem(videoFile?.name || 'mabur_dvr');
+      const stem = baseStem(sourceVideoName);
       const ctTag = colortrans ? '_ct' : '';
       const scaleTag = res.upscaled ? '_1440p' : '';
       exportDoneName = `${stem}_render${ctTag}${scaleTag}.mp4`;
@@ -584,9 +601,9 @@
   class="studio"
   role="region"
   aria-label="mabur DVR render studio"
-  ondragover={(e) => { e.preventDefault(); dragOver = true; }}
+  ondragover={(e) => { e.preventDefault(); if (!exporting) dragOver = true; }}
   ondragleave={(e) => { if (e.currentTarget === e.target) dragOver = false; }}
-  ondrop={(e) => { e.preventDefault(); dragOver = false; handleFiles(e.dataTransfer?.files); }}
+  ondrop={(e) => { e.preventDefault(); dragOver = false; if (!exporting) handleFiles(e.dataTransfer?.files); }}
 >
   <header class="topbar">
     <div class="brand">
@@ -650,7 +667,7 @@
         <div
           bind:this={timelineEl}
           class="trim-track"
-          class:disabled={!videoReady}
+          class:disabled={!videoReady || exporting}
           role="slider"
           aria-label="Timeline scrubber"
           aria-valuemin={0}
@@ -686,13 +703,13 @@
 
         <div class="transport">
           <div class="transport-left">
-            <button type="button" class="btn btn-primary btn-sm" disabled={!videoReady} onclick={togglePlay}>
+            <button type="button" class="btn btn-primary btn-sm" disabled={!videoReady || exporting} onclick={togglePlay}>
               {playing ? 'Pause' : 'Play'}
             </button>
-            <button type="button" class="btn btn-secondary btn-sm" disabled={!videoReady} onclick={() => stepFrame(-1)} title="Previous frame (Left arrow)">
+            <button type="button" class="btn btn-secondary btn-sm" disabled={!videoReady || exporting} onclick={() => stepFrame(-1)} title="Previous frame (Left arrow)">
               -1f
             </button>
-            <button type="button" class="btn btn-secondary btn-sm" disabled={!videoReady} onclick={() => stepFrame(1)} title="Next frame (Right arrow)">
+            <button type="button" class="btn btn-secondary btn-sm" disabled={!videoReady || exporting} onclick={() => stepFrame(1)} title="Next frame (Right arrow)">
               +1f
             </button>
             <span class="timecode mono num">
@@ -701,16 +718,16 @@
           </div>
 
           <div class="transport-right">
-            <button type="button" class="btn btn-secondary btn-sm" disabled={!videoReady} onclick={() => setTrimIn()} title="Set trim start (I)">
+            <button type="button" class="btn btn-secondary btn-sm" disabled={!videoReady || exporting} onclick={() => setTrimIn()} title="Set trim start (I)">
               Set In
             </button>
-            <button type="button" class="btn btn-secondary btn-sm" disabled={!videoReady} onclick={() => setTrimOut()} title="Set trim end (O)">
+            <button type="button" class="btn btn-secondary btn-sm" disabled={!videoReady || exporting} onclick={() => setTrimOut()} title="Set trim end (O)">
               Set Out
             </button>
             <button
               type="button"
               class="btn btn-ghost btn-sm"
-              disabled={!videoReady || (trimStart === 0 && trimEnd === duration)}
+              disabled={!videoReady || exporting || (trimStart === 0 && trimEnd === duration)}
               onclick={resetTrim}
             >
               Reset
@@ -724,7 +741,8 @@
     </section>
 
     <aside class="sidebar scroll-thin">
-      <section class="panel-group">
+      <fieldset class="export-lock" disabled={exporting}>
+        <section class="panel-group">
         <div class="panel-head">
           <h6>Files</h6>
           <label class="btn btn-secondary btn-sm">
@@ -848,61 +866,64 @@
           </div>
         </div>
       </section>
+      </fieldset>
 
       <section class="panel-group panel-last">
-        <h6>Hardware Transcode</h6>
+        <fieldset class="export-lock" disabled={exporting}>
+          <h6>Hardware Transcode</h6>
 
-        <div class="field">
-          <label for="codec-pref">Codec priority</label>
-          <select id="codec-pref" class="input" bind:value={codecPreference}>
-            <option value="auto">Auto (H.265 if available, else H.264)</option>
-            <option value="h265">H.265 / HEVC only</option>
-            <option value="h264">H.264 / AVC only</option>
-          </select>
-        </div>
+          <div class="field">
+            <label for="codec-pref">Codec priority</label>
+            <select id="codec-pref" class="input" bind:value={codecPreference}>
+              <option value="auto">Auto (H.265 if available, else H.264)</option>
+              <option value="h265">H.265 / HEVC only</option>
+              <option value="h264">H.264 / AVC only</option>
+            </select>
+          </div>
 
-        <div class="control-block">
-          <label class="check-row">
-            <input type="checkbox" bind:checked={upscale1440} />
-            <span>Upscale to 1440p (YouTube HQ codec)</span>
-          </label>
-          {#if demuxed}
-            <div class="file-sub mono text-muted">
-              {#if outputDims.upscaled}
-                {demuxed.width}×{demuxed.height} → {outputDims.width}×{outputDims.height}
-              {:else}
-                native {outputDims.width}×{outputDims.height}
-              {/if}
+          <div class="control-block">
+            <label class="check-row">
+              <input type="checkbox" bind:checked={upscale1440} />
+              <span>Upscale to 1440p (YouTube HQ codec)</span>
+            </label>
+            {#if demuxed}
+              <div class="file-sub mono text-muted">
+                {#if outputDims.upscaled}
+                  {demuxed.width}×{demuxed.height} → {outputDims.width}×{outputDims.height}
+                {:else}
+                  native {outputDims.width}×{outputDims.height}
+                {/if}
+              </div>
+            {/if}
+          </div>
+
+          <div class="field">
+            <div class="label-row">
+              <label for="bitrate-range">Target bitrate</label>
+              <span class="mono num">{bitrateMbps} Mbps · ~{estimatedSizeMb} MB</span>
             </div>
-          {/if}
-        </div>
-
-        <div class="field">
-          <div class="label-row">
-            <label for="bitrate-range">Target bitrate</label>
-            <span class="mono num">{bitrateMbps} Mbps · ~{estimatedSizeMb} MB</span>
+            <div class="bitrate-row">
+              <input
+                id="bitrate-range"
+                class="slider"
+                type="range"
+                min="2"
+                max="80"
+                step="1"
+                bind:value={bitrateMbps}
+              />
+              <input
+                aria-label="Bitrate Mbps"
+                class="input bitrate-num mono num"
+                type="number"
+                min="1"
+                max="150"
+                step="1"
+                bind:value={bitrateMbps}
+              />
+            </div>
           </div>
-          <div class="bitrate-row">
-            <input
-              id="bitrate-range"
-              class="slider"
-              type="range"
-              min="2"
-              max="80"
-              step="1"
-              bind:value={bitrateMbps}
-            />
-            <input
-              aria-label="Bitrate Mbps"
-              class="input bitrate-num mono num"
-              type="number"
-              min="1"
-              max="150"
-              step="1"
-              bind:value={bitrateMbps}
-            />
-          </div>
-        </div>
+        </fieldset>
 
         {#if exporting && exportProgress}
           <div class="progress-box">
@@ -1173,6 +1194,25 @@
     border-left: 1px solid var(--color-divider);
     background: color-mix(in srgb, var(--color-surface) 55%, var(--color-bg));
     padding: 0 var(--space-4) var(--space-4);
+  }
+
+  .export-lock {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: inherit;
+  }
+
+  .export-lock:disabled {
+    opacity: 0.6;
+  }
+
+  .export-lock:disabled label.btn {
+    pointer-events: none;
+    opacity: 0.65;
   }
 
   .panel-group {

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   OSD_HEADER_BYTES,
+  OSD_GRID_ROWS,
   OSD_GRID_COLS,
   OSD_FRAME_BYTES,
   parseOsd,
@@ -9,17 +10,13 @@ import {
   osdFrameAt,
   resolveOsdGrid,
 } from '../ui/src/lib/dvr_osd_parse.js';
+import { DvrCompositor } from '../ui/src/lib/dvr_render.js';
+import { cellRect } from '../ui/src/lib/osd.js';
 import { parseSrt, srtCueAt, parseGsSrtCue } from '../ui/src/lib/dvr_srt_parse.js';
 import { computeGsBarLayout, worstCaseChars } from '../ui/src/lib/gs_compact_draw.js';
 import { demuxMp4, hevcCodecString, avcCodecString, selectTrimSamples } from '../ui/src/lib/mp4_demux.js';
-import {
-  Mp4Muxer,
-  isAnnexB,
-  annexBToLengthPrefixed,
-  buildAvcCFromAnnexB,
-  buildHvcCFromAnnexB,
-} from '../ui/src/lib/mp4_mux.js';
-import { buildEncoderCandidates, resolveOutputDimensions } from '../ui/src/lib/dvr_transcode.js';
+import { Mp4Muxer } from '../ui/src/lib/mp4_mux.js';
+import { buildEncoderCandidates, resolveOutputDimensions, waitForCodecQueue } from '../ui/src/lib/dvr_transcode.js';
 
 function makeOsdBinary(fcId, frameSpecs) {
   const buf = new Uint8Array(OSD_HEADER_BYTES + frameSpecs.length * OSD_FRAME_BYTES);
@@ -324,7 +321,7 @@ test('Mp4Muxer + demuxMp4 round-trip for both H.265 (hvc1) and H.264 (avc1)', as
   muxHevc.addSample(hevcPayloads[1], 16667, 16667, false);
   muxHevc.addSample(hevcPayloads[2], 33333, 16667, false);
   muxHevc.addSample(hevcPayloads[3], 50000, 16667, true);
-  const hevcBytes = muxHevc.finalizeBytes();
+  const hevcBytes = await muxHevc.finalizeBytes();
 
   const dHevc = await demuxMp4(hevcBytes);
   assert.equal(dHevc.width, 1280);
@@ -335,35 +332,128 @@ test('Mp4Muxer + demuxMp4 round-trip for both H.265 (hvc1) and H.264 (avc1)', as
   for (let i = 0; i < 4; i++) {
     assert.deepEqual(await dHevc.readSample(i), hevcPayloads[i]);
   }
+});
 
-  // Annex-B fallback extraction + conversion for H.264
-  const annexBIdr = Uint8Array.from([
-    0, 0, 0, 1, 0x67, 0x64, 0x00, 0x2a, 0xac, // SPS
-    0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80,       // PPS
-    0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21,       // IDR
-  ]);
-  assert.equal(isAnnexB(annexBIdr), true);
-  const avcc = buildAvcCFromAnnexB(annexBIdr);
-  assert.ok(avcc);
-  assert.equal(avcCodecString(avcc), 'avc1.64002A');
+test('Mp4Muxer preserves 300-byte length-prefixed frame (00 00 01 xx header) and packs payload Blobs', async () => {
+  // Total 300 bytes: 4-byte length prefix (296 = 0x00000128) + 296-byte payload.
+  // Its prefix begins with 00 00 01, which must NOT be mistaken for an Annex-B start code.
+  const frame300 = new Uint8Array(300);
+  frame300[0] = 0x00;
+  frame300[1] = 0x00;
+  frame300[2] = 0x01;
+  frame300[3] = 0x28;
+  frame300[4] = 0x41; // non-IDR slice header
+  for (let i = 5; i < frame300.length; i++) frame300[i] = i & 0xff;
 
-  const muxAvc = new Mp4Muxer({ width: 1920, height: 1080, codecType: 'avc1' });
-  muxAvc.addSample(annexBIdr, 0, 33333, true);
-  muxAvc.addSample(Uint8Array.from([0, 0, 1, 0x41, 0x9a, 0x01]), 33333, 33333, false);
-  const dAvc = await demuxMp4(muxAvc.finalizeBytes());
-  assert.equal(dAvc.codec, 'avc1.64002A');
-  assert.equal(dAvc.samples.length, 2);
-  assert.deepEqual(await dAvc.readSample(0), annexBToLengthPrefixed(annexBIdr));
+  const avcc = Uint8Array.from([1, 0x64, 0x00, 0x2a, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x64, 0x00, 0x2a, 0x01, 0x00, 0x02, 0x68, 0xee]);
+  const mux = new Mp4Muxer({
+    width: 1920,
+    height: 1080,
+    codecType: 'avc1',
+    description: avcc,
+    blobChunkBytes: 128,
+  });
+  const second = Uint8Array.from([0x00, 0x00, 0x00, 0x03, 0x41, 0x9a, 0x01]);
+  mux.addSample(frame300, 0, 16667, true);
+  mux.addSample(second, 16667, 16667, false);
 
-  // Verify buildHvcCFromAnnexB extracts VPS/SPS/PPS cleanly.
-  const annexBHevc = Uint8Array.from([
-    0, 0, 0, 1, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x78,
-    0, 0, 0, 1, 0x42, 0x01, 0x01, 0x01, 0x60,
-    0, 0, 0, 1, 0x44, 0x01, 0xc0, 0xf2,
-  ]);
-  const builtHvcc = buildHvcCFromAnnexB(annexBHevc);
-  assert.ok(builtHvcc);
-  assert.equal(hevcCodecString(builtHvcc), 'hvc1.1.6.L120.90');
+  const bytes = await mux.finalizeBytes();
+  assert.ok(mux.payloadBlobs.length >= 2, `expected >=2 Blob chunks, got ${mux.payloadBlobs.length}`);
+
+  const d = await demuxMp4(bytes);
+  assert.equal(d.codec, 'avc1.64002A');
+  assert.equal(d.samples.length, 2);
+  assert.deepEqual(await d.readSample(0), frame300);
+  assert.deepEqual(await d.readSample(1), second);
+});
+
+test('waitForCodecQueue resolves immediately when below limit, on dequeue, on abort, and on error wake', async () => {
+  const makeCodec = (initQueue) => {
+    const t = new EventTarget();
+    t.state = 'configured';
+    t.decodeQueueSize = initQueue;
+    t.encodeQueueSize = initQueue;
+    return t;
+  };
+
+  // Already below limit
+  await waitForCodecQueue({ decoder: makeCodec(2), encoder: makeCodec(3), maxQueue: 8 });
+
+  // Wait for dequeue events on both codecs
+  const dec = makeCodec(9);
+  const enc = makeCodec(8);
+  let resolved = false;
+  const pDeq = waitForCodecQueue({ decoder: dec, encoder: enc, maxQueue: 8 }).then(() => { resolved = true; });
+  await Promise.resolve();
+  assert.equal(resolved, false);
+  dec.decodeQueueSize = 4;
+  dec.dispatchEvent(new Event('dequeue'));
+  await Promise.resolve();
+  assert.equal(resolved, false);
+  enc.encodeQueueSize = 4;
+  enc.dispatchEvent(new Event('dequeue'));
+  await pDeq;
+  assert.equal(resolved, true);
+
+  // Wake on abort
+  const ac = new AbortController();
+  let abortedDone = false;
+  const pAbort = waitForCodecQueue({ decoder: makeCodec(10), encoder: makeCodec(0), maxQueue: 8, signal: ac.signal })
+    .then(() => { abortedDone = true; });
+  await Promise.resolve();
+  assert.equal(abortedDone, false);
+  ac.abort();
+  await pAbort;
+  assert.equal(abortedDone, true);
+
+  // Wake on fatal error callback
+  let wake = null;
+  let errDone = false;
+  let err = null;
+  const pErr = waitForCodecQueue({
+    decoder: makeCodec(10),
+    encoder: makeCodec(0),
+    maxQueue: 8,
+    getError: () => err,
+    onWakeRegister: (fn) => { wake = fn; },
+  }).then(() => { errDone = true; });
+  await Promise.resolve();
+  assert.equal(errDone, false);
+  err = new Error('boom');
+  wake?.();
+  await pErr;
+  assert.equal(errDone, true);
+});
+
+test('60x22 OSD grid scales by 60x22 and clamps reads to stored 53x20 buffer', () => {
+  const grid = resolveOsdGrid('60x22', { rows: 20, cols: 53, label: '53×20' });
+  assert.equal(grid.rows, 22);
+  assert.equal(grid.cols, 60);
+
+  const cells = new Uint16Array(OSD_GRID_ROWS * OSD_GRID_COLS);
+  cells[0] = 0x0041;
+  cells[(OSD_GRID_ROWS - 1) * OSD_GRID_COLS + (OSD_GRID_COLS - 1)] = 0x0042;
+
+  const draws = [];
+  const ctx = {
+    save() {},
+    restore() {},
+    drawImage(_img, sx, sy, sw, sh, dx, dy, dw, dh) {
+      draws.push({ sx, sy, sw, sh, dx, dy, dw, dh });
+    },
+  };
+  const compositor = new DvrCompositor();
+  compositor.drawOsd(ctx, 1920, 1080, { cells }, {}, grid);
+
+  assert.equal(draws.length, 2);
+  const lastExpected = cellRect(1920, 1080, 22, 60, OSD_GRID_ROWS - 1, OSD_GRID_COLS - 1);
+  assert.deepEqual(
+    { x: draws[1].dx, y: draws[1].dy, w: draws[1].dw, h: draws[1].dh },
+    lastExpected,
+  );
+  // Leaves room on the right and bottom for the unstored columns/rows (53..59, 20..21).
+  assert.ok(draws[1].dx + draws[1].dw < 1920);
+  assert.ok(draws[1].dy + draws[1].dh < 1080);
 });
 
 test('selectTrimSamples rewinds to preceding keyframe and caps end', () => {

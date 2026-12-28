@@ -137,8 +137,45 @@ function createWorkCanvas(width, height) {
   return c;
 }
 
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
+// Wait on codec dequeue events (instead of timers, which browsers throttle in hidden tabs)
+// until both queues fall below maxQueue, or until abort/error/close wakes the wait.
+export function waitForCodecQueue({
+  decoder,
+  encoder,
+  maxQueue = 8,
+  signal = null,
+  getError = () => null,
+  onWakeRegister = null,
+}) {
+  const done = () =>
+    !!signal?.aborted ||
+    !!getError() ||
+    decoder.state === 'closed' ||
+    encoder.state === 'closed' ||
+    (decoder.decodeQueueSize < maxQueue && encoder.encodeQueueSize < maxQueue);
+
+  if (done()) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const cleanupAndResolve = () => {
+      if (settled) return;
+      settled = true;
+      decoder.removeEventListener('dequeue', check);
+      encoder.removeEventListener('dequeue', check);
+      signal?.removeEventListener('abort', cleanupAndResolve);
+      onWakeRegister?.(null);
+      resolve();
+    };
+    const check = () => {
+      if (done()) cleanupAndResolve();
+    };
+    decoder.addEventListener('dequeue', check);
+    encoder.addEventListener('dequeue', check);
+    signal?.addEventListener('abort', cleanupAndResolve, { once: true });
+    onWakeRegister?.(cleanupAndResolve);
+    check();
+  });
 }
 
 export async function transcodeDvr({
@@ -185,7 +222,6 @@ export async function transcodeDvr({
     codec: demuxed.codec,
     codedWidth: width,
     codedHeight: height,
-    hardwareAcceleration: 'prefer-hardware',
     ...(demuxed.description ? { description: demuxed.description } : {}),
   };
   const decSup = await VideoDecoder.isConfigSupported(decCfg);
@@ -215,6 +251,11 @@ export async function transcodeDvr({
   let lastKeyPtsUs = -1;
   let framesOut = 0;
   let fatalErr = null;
+  let wakeQueue = null;
+  const setFatal = (e) => {
+    if (!fatalErr) fatalErr = e instanceof Error ? e : new Error(String(e));
+    wakeQueue?.();
+  };
 
   const encoder = new VideoEncoder({
     output(chunk, meta) {
@@ -232,7 +273,7 @@ export async function transcodeDvr({
       );
     },
     error(e) {
-      fatalErr = e instanceof Error ? e : new Error(String(e));
+      setFatal(e);
     },
   });
   encoder.configure(probed.config);
@@ -298,13 +339,13 @@ export async function transcodeDvr({
           });
         }
       } catch (e) {
-        fatalErr = e instanceof Error ? e : new Error(String(e));
+        setFatal(e);
       } finally {
         frame.close();
       }
     },
     error(e) {
-      fatalErr = e instanceof Error ? e : new Error(String(e));
+      setFatal(e);
     },
   });
   decoder.configure(decSup.config || decCfg);
@@ -318,7 +359,14 @@ export async function transcodeDvr({
       while (decoder.decodeQueueSize >= 8 || encoder.encodeQueueSize >= 8) {
         if (signal?.aborted) throw new DOMException('Transcode cancelled', 'AbortError');
         if (fatalErr) throw fatalErr;
-        await sleep(8);
+        await waitForCodecQueue({
+          decoder,
+          encoder,
+          maxQueue: 8,
+          signal,
+          getError: () => fatalErr,
+          onWakeRegister: (fn) => { wakeQueue = fn; },
+        });
       }
 
       const s = demuxed.samples[i];
