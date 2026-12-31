@@ -440,15 +440,17 @@ export async function transcodeDvr({
       const failedErr = decoderErr;
       const minResumeIdx = Math.max(lastDecodedIdx + 1, gopStartIdx + 1);
       const nextKey = findNextKeyframe(demuxed.samples, minResumeIdx, decodeEndIdx);
-      if (nextKey < 0) throw failedErr;
+      if (nextKey < 0 && framesOut === 0) throw failedErr;
 
       framesSkipped += countSamplesInRange(
         demuxed.samples,
         Math.max(decodeStartIdx, lastDecodedIdx + 1),
-        nextKey - 1,
+        nextKey < 0 ? decodeEndIdx : nextKey - 1,
         trimStartUs,
         trimEndUs,
       );
+      // GDR recordings may hold a single keyframe: keep what was exported before the error.
+      if (nextKey < 0) break;
       try { if (decoder.state !== 'closed') decoder.close(); } catch { /* ignore */ }
       decoderErr = null;
       ptsToIdx.clear();

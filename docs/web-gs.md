@@ -1084,9 +1084,10 @@ of the web GS (or directly at `render.html`).
   hardware H.265 with H.264 fallback. The decoder omits `hardwareAcceleration`
   so software decoding works when hardware decode is unavailable. On a decoder
   error from lost radio frames, export recreates the decoder at the next
-  keyframe and reports how many frames were skipped; it fails only if no
-  keyframe remains. `colortrans` export requires WebGL and fails with an error
-  if WebGL is unavailable. Queue backpressure waits on codec `dequeue` events
+  keyframe and reports how many frames were skipped. If no keyframe remains,
+  the video ends at the error and the rest counts as skipped; export fails
+  only if no frame was exported before it. `colortrans` export requires WebGL
+  and fails with an error if WebGL is unavailable. Queue backpressure waits on codec `dequeue` events
   so exports keep moving in background tabs, and `Mp4Muxer` writes
   length-prefixed samples verbatim into chunked `Blob`s (4 MiB per chunk) to
   bound memory during long exports.

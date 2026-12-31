@@ -453,7 +453,7 @@ test('transcodeDvr recovers from decoder error at the next keyframe and counts s
   });
 });
 
-test('transcodeDvr surfaces original decoder error when it fires during readSample with no keyframe left', async () => {
+test('transcodeDvr surfaces original decoder error when it fires during readSample before any frame is exported', async () => {
   const samples = [
     { timestampUs: 0, durationUs: 16667, isKey: true },
     { timestampUs: 16667, durationUs: 16667, isKey: false },
@@ -484,6 +484,36 @@ test('transcodeDvr surfaces original decoder error when it fires during readSamp
           dec.state = 'closed';
           dec._init.error(new Error('original decode failure'));
         };
+      }
+      return false; // still queued: no frame comes out before the error
+    },
+  });
+});
+
+test('transcodeDvr keeps the exported frames when a decoder error has no keyframe after it', async () => {
+  const samples = [0, 1, 2, 3, 4].map((i) => ({ timestampUs: i * 16667, durationUs: 16667, isKey: i === 0 }));
+  const demuxed = {
+    width: 64,
+    height: 64,
+    fps: 60,
+    codec: 'avc1.64002A',
+    description: Uint8Array.from([1, 0x64, 0x00, 0x2a]),
+    samples,
+    async readSample() { return Uint8Array.from([0, 0, 0, 2, 0x41, 0x01]); },
+  };
+
+  await withWebCodecsMocks(async (stats) => {
+    const res = await transcodeDvr({ demuxed, codecPreference: 'h264', bitrateMbps: 4 });
+    assert.equal(stats().decodersCreated, 1);
+    assert.equal(res.framesEncoded, 2); // frames 0, 1
+    assert.equal(res.framesSkipped, 3); // frames 2, 3, 4
+    assert.equal((await demuxMp4(res.blob)).samples.length, 2);
+  }, {
+    onDecode(dec, chunk) {
+      if (chunk.timestamp === 2 * 16667) {
+        dec.state = 'closed';
+        dec._init.error(new Error('lost reference frame'));
+        return false;
       }
       return true;
     },
