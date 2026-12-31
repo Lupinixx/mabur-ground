@@ -16,7 +16,7 @@ import { parseSrt, srtCueAt, parseGsSrtCue } from '../ui/src/lib/dvr_srt_parse.j
 import { computeGsBarLayout, worstCaseChars } from '../ui/src/lib/gs_compact_draw.js';
 import { demuxMp4, hevcCodecString, avcCodecString, selectTrimSamples } from '../ui/src/lib/mp4_demux.js';
 import { Mp4Muxer } from '../ui/src/lib/mp4_mux.js';
-import { buildEncoderCandidates, resolveOutputDimensions, waitForCodecQueue } from '../ui/src/lib/dvr_transcode.js';
+import { buildEncoderCandidates, resolveOutputDimensions, waitForCodecQueue, transcodeDvr } from '../ui/src/lib/dvr_transcode.js';
 
 function makeOsdBinary(fcId, frameSpecs) {
   const buf = new Uint8Array(OSD_HEADER_BYTES + frameSpecs.length * OSD_FRAME_BYTES);
@@ -294,7 +294,6 @@ test('demuxMp4 parses fragmented HEVC MP4 matching DvrMux layout', async () => {
   assert.equal(d.width, 1920);
   assert.equal(d.height, 1080);
   assert.equal(d.codec, 'hvc1.1.6.L120.B0');
-  assert.equal(d.isHevc, true);
   assert.equal(d.samples.length, 3);
   assert.equal(d.samples[0].timestampUs, 0);
   assert.equal(d.samples[1].timestampUs, 16667);
@@ -306,6 +305,213 @@ test('demuxMp4 parses fragmented HEVC MP4 matching DvrMux layout', async () => {
   for (let i = 0; i < 3; i++) {
     assert.deepEqual(await d.readSample(i), samples[i]);
   }
+});
+
+test('demuxMp4 drops truncated trailing samples from cut-off recordings', async () => {
+  const { mp4, samples } = makeTestFragmentedHevcMp4();
+  // Cut 2 bytes off the end so the final sample extends past EOF.
+  const cut = mp4.subarray(0, mp4.byteLength - 2);
+  const d = await demuxMp4(cut);
+  assert.equal(d.samples.length, 2);
+  assert.deepEqual(await d.readSample(0), samples[0]);
+  assert.deepEqual(await d.readSample(1), samples[1]);
+});
+
+function withWebCodecsMocks(fn, { onDecode, onGetContext } = {}) {
+  const saved = {
+    VideoDecoder: globalThis.VideoDecoder,
+    VideoEncoder: globalThis.VideoEncoder,
+    EncodedVideoChunk: globalThis.EncodedVideoChunk,
+    VideoFrame: globalThis.VideoFrame,
+    OffscreenCanvas: globalThis.OffscreenCanvas,
+  };
+  let decodersCreated = 0;
+  let encodedCount = 0;
+
+  globalThis.OffscreenCanvas = class MockCanvas {
+    constructor(w, h) {
+      this.width = w;
+      this.height = h;
+    }
+    getContext(kind) {
+      if (onGetContext) return onGetContext(kind, this);
+      if (kind === '2d') {
+        return {
+          imageSmoothingEnabled: true,
+          imageSmoothingQuality: 'high',
+          drawImage() {},
+        };
+      }
+      return null;
+    }
+  };
+  globalThis.EncodedVideoChunk = class MockChunk {
+    constructor(init) { Object.assign(this, init); }
+  };
+  globalThis.VideoFrame = class MockFrame {
+    constructor(_src, init = {}) {
+      this.timestamp = init.timestamp ?? 0;
+      this.duration = init.duration ?? 16667;
+      this.displayWidth = 64;
+      this.displayHeight = 64;
+    }
+    close() {}
+  };
+  globalThis.VideoEncoder = class MockEncoder extends EventTarget {
+    static async isConfigSupported(cfg) { return { supported: true, config: cfg }; }
+    constructor(init) {
+      super();
+      this._init = init;
+      this.state = 'unconfigured';
+      this.encodeQueueSize = 0;
+      this._sentDesc = false;
+    }
+    configure() { this.state = 'configured'; }
+    encode(frame, opts) {
+      encodedCount++;
+      const data = Uint8Array.from([0, 0, 0, 3, 0x41, 0x9a, encodedCount & 0xff]);
+      const meta = !this._sentDesc
+        ? { decoderConfig: { description: Uint8Array.from([1, 0x64, 0x00, 0x2a, 0xff, 0xe1, 0, 4, 0x67, 0x64, 0, 0x2a, 1, 0, 2, 0x68, 0xee]) } }
+        : undefined;
+      this._sentDesc = true;
+      this._init.output({
+        byteLength: data.byteLength,
+        timestamp: frame.timestamp,
+        duration: frame.duration,
+        type: opts?.keyFrame ? 'key' : 'delta',
+        copyTo(dst) { dst.set(data); },
+      }, meta);
+    }
+    async flush() {}
+    close() { this.state = 'closed'; }
+  };
+  globalThis.VideoDecoder = class MockDecoder extends EventTarget {
+    static async isConfigSupported(cfg) { return { supported: true, config: cfg }; }
+    constructor(init) {
+      super();
+      decodersCreated++;
+      this._id = decodersCreated;
+      this._init = init;
+      this.state = 'unconfigured';
+      this.decodeQueueSize = 0;
+    }
+    configure() { this.state = 'configured'; }
+    decode(chunk) {
+      if (this.state === 'closed') throw new Error("Cannot call 'decode' on a closed codec");
+      if (onDecode && onDecode(this, chunk) === false) return;
+      this._init.output(new globalThis.VideoFrame(null, { timestamp: chunk.timestamp, duration: chunk.duration }));
+    }
+    async flush() {}
+    close() { this.state = 'closed'; }
+  };
+
+  const stats = () => ({ decodersCreated, encodedCount });
+  return Promise.resolve()
+    .then(() => fn(stats))
+    .finally(() => {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete globalThis[k];
+        else globalThis[k] = v;
+      }
+    });
+}
+
+test('transcodeDvr recovers from decoder error at the next keyframe and counts skipped frames', async () => {
+  const samples = [
+    { timestampUs: 0, durationUs: 16667, isKey: true },
+    { timestampUs: 16667, durationUs: 16667, isKey: false },
+    { timestampUs: 33334, durationUs: 16667, isKey: false },
+    { timestampUs: 50001, durationUs: 16667, isKey: false },
+    { timestampUs: 66668, durationUs: 16667, isKey: true },
+    { timestampUs: 83335, durationUs: 16667, isKey: false },
+  ];
+  const demuxed = {
+    width: 64,
+    height: 64,
+    fps: 60,
+    codec: 'avc1.64002A',
+    description: Uint8Array.from([1, 0x64, 0x00, 0x2a]),
+    samples,
+    async readSample() { return Uint8Array.from([0, 0, 0, 2, 0x41, 0x01]); },
+  };
+
+  await withWebCodecsMocks(async (stats) => {
+    const res = await transcodeDvr({ demuxed, codecPreference: 'h264', bitrateMbps: 4 });
+    assert.equal(stats().decodersCreated, 2);
+    assert.equal(res.framesEncoded, 3); // frames 0, 4, 5
+    assert.equal(res.framesSkipped, 3); // frames 1, 2, 3
+    assert.ok(res.byteLength > 0);
+  }, {
+    onDecode(dec, chunk) {
+      if (dec._id === 1 && chunk.timestamp === 16667) {
+        dec.state = 'closed';
+        dec._init.error(new Error('lost reference frame'));
+        return false;
+      }
+      return true;
+    },
+  });
+});
+
+test('transcodeDvr surfaces original decoder error when it fires during readSample with no keyframe left', async () => {
+  const samples = [
+    { timestampUs: 0, durationUs: 16667, isKey: true },
+    { timestampUs: 16667, durationUs: 16667, isKey: false },
+  ];
+  let triggerErr = null;
+  const demuxed = {
+    width: 64,
+    height: 64,
+    fps: 60,
+    codec: 'avc1.64002A',
+    description: Uint8Array.from([1, 0x64, 0x00, 0x2a]),
+    samples,
+    async readSample(i) {
+      if (i === 1 && triggerErr) triggerErr();
+      return Uint8Array.from([0, 0, 0, 2, 0x41, 0x01]);
+    },
+  };
+
+  await withWebCodecsMocks(async () => {
+    await assert.rejects(
+      () => transcodeDvr({ demuxed, codecPreference: 'h264', bitrateMbps: 4 }),
+      /original decode failure/,
+    );
+  }, {
+    onDecode(dec, chunk) {
+      if (chunk.timestamp === 0) {
+        triggerErr = () => {
+          dec.state = 'closed';
+          dec._init.error(new Error('original decode failure'));
+        };
+      }
+      return true;
+    },
+  });
+});
+
+test('transcodeDvr fails loudly when colortrans is enabled and WebGL is unavailable', async () => {
+  const demuxed = {
+    width: 64,
+    height: 64,
+    fps: 60,
+    codec: 'avc1.64002A',
+    description: Uint8Array.from([1, 0x64, 0x00, 0x2a]),
+    samples: [{ timestampUs: 0, durationUs: 16667, isKey: true }],
+    async readSample() { return Uint8Array.from([0, 0, 0, 2, 0x41, 0x01]); },
+  };
+
+  await withWebCodecsMocks(async () => {
+    await assert.rejects(
+      () => transcodeDvr({ demuxed, colortrans: true, codecPreference: 'h264', bitrateMbps: 4 }),
+      /Color correction needs WebGL/,
+    );
+  }, {
+    onGetContext(kind) {
+      if (kind === '2d') return { imageSmoothingEnabled: true, imageSmoothingQuality: 'high', drawImage() {} };
+      return null; // WebGL unavailable
+    },
+  });
 });
 
 test('Mp4Muxer + demuxMp4 round-trip for both H.265 (hvc1) and H.264 (avc1)', async () => {

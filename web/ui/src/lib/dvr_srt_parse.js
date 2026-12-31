@@ -132,7 +132,6 @@ export function parseSrt(text) {
       startMs,
       endMs: Math.max(endMs, startMs),
       lines,
-      text: lines.join('\n'),
       gs,
     });
   }

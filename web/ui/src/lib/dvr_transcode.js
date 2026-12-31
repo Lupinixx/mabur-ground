@@ -58,41 +58,27 @@ export function buildEncoderCandidates({ width, height, fps = 60, bitrateBps = 2
     'avc1.4D002A',
   ])];
 
-  const makeHevc = (hw) => hevcStrings.map((codec) => ({
-    codecFamily: 'H.265',
-    containerCodec: 'hvc1',
-    hardware: hw === 'prefer-hardware',
-    label: hw === 'prefer-hardware' ? 'H.265 (HW)' : 'H.265 (SW)',
-    config: {
-      codec,
-      width: w,
-      height: h,
-      bitrate,
-      bitrateMode: 'variable',
-      framerate: f,
-      hardwareAcceleration: hw,
-      latencyMode: 'quality',
-      hevc: { format: 'hevc' },
-    },
-  }));
+  const makeCandidates = (strings, codecFamily, containerCodec, fmtKey, fmtVal, hw) =>
+    strings.map((codec) => ({
+      codecFamily,
+      containerCodec,
+      hardware: hw === 'prefer-hardware',
+      label: `${codecFamily} (${hw === 'prefer-hardware' ? 'HW' : 'SW'})`,
+      config: {
+        codec,
+        width: w,
+        height: h,
+        bitrate,
+        bitrateMode: 'variable',
+        framerate: f,
+        hardwareAcceleration: hw,
+        latencyMode: 'quality',
+        [fmtKey]: { format: fmtVal },
+      },
+    }));
 
-  const makeAvc = (hw) => avcStrings.map((codec) => ({
-    codecFamily: 'H.264',
-    containerCodec: 'avc1',
-    hardware: hw === 'prefer-hardware',
-    label: hw === 'prefer-hardware' ? 'H.264 (HW)' : 'H.264 (SW)',
-    config: {
-      codec,
-      width: w,
-      height: h,
-      bitrate,
-      bitrateMode: 'variable',
-      framerate: f,
-      hardwareAcceleration: hw,
-      latencyMode: 'quality',
-      avc: { format: 'avc' },
-    },
-  }));
+  const makeHevc = (hw) => makeCandidates(hevcStrings, 'H.265', 'hvc1', 'hevc', 'hevc', hw);
+  const makeAvc = (hw) => makeCandidates(avcStrings, 'H.264', 'avc1', 'avc', 'avc', hw);
 
   if (preference === 'h265') {
     return [...makeHevc('prefer-hardware'), ...makeHevc('no-preference')];
@@ -178,6 +164,22 @@ export function waitForCodecQueue({
   });
 }
 
+function findNextKeyframe(samples, fromIdx, endIdx) {
+  for (let k = Math.max(0, fromIdx); k <= endIdx; k++) {
+    if (samples[k].isKey) return k;
+  }
+  return -1;
+}
+
+function countSamplesInRange(samples, fromIdx, toIdx, trimStartUs, trimEndUs) {
+  let count = 0;
+  for (let k = Math.max(0, fromIdx); k <= toIdx && k < samples.length; k++) {
+    const pts = samples[k].timestampUs;
+    if (pts >= trimStartUs - 500 && pts <= trimEndUs + 500) count++;
+  }
+  return count;
+}
+
 export async function transcodeDvr({
   demuxed,
   trimStartUs = 0,
@@ -238,6 +240,10 @@ export async function transcodeDvr({
   const canvas = createWorkCanvas(outW, outH);
   const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
   const compositor = new DvrCompositor();
+  if (colortrans && !compositor._ensureGl(outW, outH)) {
+    compositor.dispose();
+    throw new Error('Color correction needs WebGL');
+  }
   const muxer = new Mp4Muxer({
     width: outW,
     height: outH,
@@ -250,10 +256,21 @@ export async function transcodeDvr({
   let lastOutPtsUs = -1;
   let lastKeyPtsUs = -1;
   let framesOut = 0;
+  let framesSkipped = 0;
   let fatalErr = null;
+  let decoderErr = null;
+  let decoder = null;
+  let gopStartIdx = decodeStartIdx;
+  let lastDecodedIdx = decodeStartIdx - 1;
+  const ptsToIdx = new Map();
   let wakeQueue = null;
   const setFatal = (e) => {
     if (!fatalErr) fatalErr = e instanceof Error ? e : new Error(String(e));
+    wakeQueue?.();
+  };
+  const setDecoderErr = (dec, e) => {
+    if (dec !== decoder) return;
+    if (!decoderErr) decoderErr = e instanceof Error ? e : new Error(String(e));
     wakeQueue?.();
   };
 
@@ -278,111 +295,169 @@ export async function transcodeDvr({
   });
   encoder.configure(probed.config);
 
-  const decoder = new VideoDecoder({
-    output(frame) {
-      try {
-        if (fatalErr || signal?.aborted) return;
-        const ptsUs = frame.timestamp;
-        if (ptsUs < trimStartUs - 500 || ptsUs > trimEndUs + 500) {
-          return;
-        }
-        if (firstOutPtsUs === null) firstOutPtsUs = ptsUs;
-        let outPtsUs = Math.max(0, ptsUs - firstOutPtsUs);
-        if (outPtsUs <= lastOutPtsUs) {
-          outPtsUs = lastOutPtsUs + 1;
-        }
-        lastOutPtsUs = outPtsUs;
-
-        const sourceMs = ptsUs / 1000;
-        const osdFrame = showOsd && osdParsed ? osdFrameAt(osdParsed, sourceMs) : null;
-        const srtCue = showSrt && srtParsed ? srtCueAt(srtParsed, sourceMs) : null;
-
-        compositor.drawFrame(ctx, outW, outH, frame, {
-          colortrans,
-          showOsd,
-          osdFrame,
-          osdAtlas,
-          osdGrid,
-          showSrt,
-          srtCue,
-          srtPosition,
-          srtMaxCards: srtParsed?.maxCards || 1,
-        });
-
-        const durUs = frame.duration && frame.duration > 0 ? frame.duration : defaultFrameDurUs;
-        const keyFrame = framesOut === 0 || outPtsUs - lastKeyPtsUs >= 2_000_000;
-        if (keyFrame) lastKeyPtsUs = outPtsUs;
-
-        const outFrame = new VideoFrame(canvas, { timestamp: outPtsUs, duration: durUs });
+  const createDecoder = () => {
+    let dec;
+    dec = new VideoDecoder({
+      output(frame) {
         try {
-          encoder.encode(outFrame, { keyFrame });
-        } finally {
-          outFrame.close();
-        }
-        framesOut++;
+          if (dec !== decoder || fatalErr || decoderErr || signal?.aborted) return;
+          const ptsUs = frame.timestamp;
+          const idx = ptsToIdx.get(ptsUs);
+          if (idx !== undefined) {
+            ptsToIdx.delete(ptsUs);
+            if (idx > lastDecodedIdx) lastDecodedIdx = idx;
+          }
+          if (ptsUs < trimStartUs - 500 || ptsUs > trimEndUs + 500) {
+            return;
+          }
+          if (firstOutPtsUs === null) firstOutPtsUs = ptsUs;
+          let outPtsUs = Math.max(0, ptsUs - firstOutPtsUs);
+          if (outPtsUs <= lastOutPtsUs) {
+            outPtsUs = lastOutPtsUs + 1;
+          }
+          lastOutPtsUs = outPtsUs;
 
-        if (onProgress) {
-          const elapsedSec = Math.max(0.001, (performance.now() - startMs) / 1000);
-          const fpsActual = framesOut / elapsedSec;
-          const pct = Math.min(99, Math.round((framesOut / estimatedOutputFrames) * 100));
-          const remFrames = Math.max(0, estimatedOutputFrames - framesOut);
-          const etaSec = fpsActual > 0 ? remFrames / fpsActual : 0;
-          onProgress({
-            phase: 'encoding',
-            framesDone: framesOut,
-            totalFrames: estimatedOutputFrames,
-            percent: pct,
-            fps: fpsActual,
-            realtimeFactor: (outPtsUs / 1_000_000) / elapsedSec,
-            etaSec,
-            codecLabel: probed.label,
+          const sourceMs = ptsUs / 1000;
+          const osdFrame = showOsd && osdParsed ? osdFrameAt(osdParsed, sourceMs) : null;
+          const srtCue = showSrt && srtParsed ? srtCueAt(srtParsed, sourceMs) : null;
+
+          compositor.drawFrame(ctx, outW, outH, frame, {
+            colortrans,
+            strictColortrans: true,
+            showOsd,
+            osdFrame,
+            osdAtlas,
+            osdGrid,
+            showSrt,
+            srtCue,
+            srtPosition,
+            srtMaxCards: srtParsed?.maxCards || 1,
           });
+
+          const durUs = frame.duration && frame.duration > 0 ? frame.duration : defaultFrameDurUs;
+          const keyFrame = framesOut === 0 || outPtsUs - lastKeyPtsUs >= 2_000_000;
+          if (keyFrame) lastKeyPtsUs = outPtsUs;
+
+          const outFrame = new VideoFrame(canvas, { timestamp: outPtsUs, duration: durUs });
+          try {
+            encoder.encode(outFrame, { keyFrame });
+          } finally {
+            outFrame.close();
+          }
+          framesOut++;
+
+          if (onProgress) {
+            const elapsedSec = Math.max(0.001, (performance.now() - startMs) / 1000);
+            const fpsActual = framesOut / elapsedSec;
+            const pct = Math.min(99, Math.round((framesOut / estimatedOutputFrames) * 100));
+            onProgress({
+              phase: 'encoding',
+              framesDone: framesOut,
+              totalFrames: estimatedOutputFrames,
+              percent: pct,
+              fps: fpsActual,
+              codecLabel: probed.label,
+            });
+          }
+        } catch (e) {
+          setFatal(e);
+        } finally {
+          frame.close();
         }
-      } catch (e) {
-        setFatal(e);
-      } finally {
-        frame.close();
-      }
-    },
-    error(e) {
-      setFatal(e);
-    },
-  });
-  decoder.configure(decSup.config || decCfg);
+      },
+      error(e) {
+        setDecoderErr(dec, e);
+      },
+    });
+    dec.configure(decSup.config || decCfg);
+    return dec;
+  };
+  decoder = createDecoder();
 
   try {
-    for (let i = decodeStartIdx; i <= decodeEndIdx; i++) {
-      if (signal?.aborted) throw new DOMException('Transcode cancelled', 'AbortError');
-      if (fatalErr) throw fatalErr;
-
-      // Apply backpressure so decoded/encoded frame queues stay bounded in GPU/RAM.
-      while (decoder.decodeQueueSize >= 8 || encoder.encodeQueueSize >= 8) {
+    let i = decodeStartIdx;
+    while (true) {
+      while (i <= decodeEndIdx) {
         if (signal?.aborted) throw new DOMException('Transcode cancelled', 'AbortError');
         if (fatalErr) throw fatalErr;
-        await waitForCodecQueue({
-          decoder,
-          encoder,
-          maxQueue: 8,
-          signal,
-          getError: () => fatalErr,
-          onWakeRegister: (fn) => { wakeQueue = fn; },
+        if (decoderErr) break;
+
+        // Apply backpressure so decoded/encoded frame queues stay bounded in GPU/RAM.
+        while (decoder.decodeQueueSize >= 8 || encoder.encodeQueueSize >= 8) {
+          if (signal?.aborted) throw new DOMException('Transcode cancelled', 'AbortError');
+          if (fatalErr) throw fatalErr;
+          if (decoderErr) break;
+          await waitForCodecQueue({
+            decoder,
+            encoder,
+            maxQueue: 8,
+            signal,
+            getError: () => fatalErr || decoderErr,
+            onWakeRegister: (fn) => { wakeQueue = fn; },
+          });
+        }
+        if (signal?.aborted) throw new DOMException('Transcode cancelled', 'AbortError');
+        if (fatalErr) throw fatalErr;
+        if (decoderErr) break;
+
+        const s = demuxed.samples[i];
+        const payload = await demuxed.readSample(i);
+        if (signal?.aborted) throw new DOMException('Transcode cancelled', 'AbortError');
+        if (fatalErr) throw fatalErr;
+        if (decoderErr) break;
+
+        ptsToIdx.set(s.timestampUs, i);
+        const chunk = new EncodedVideoChunk({
+          type: s.isKey ? 'key' : 'delta',
+          timestamp: s.timestampUs,
+          duration: s.durationUs > 0 ? s.durationUs : defaultFrameDurUs,
+          data: payload,
         });
+        try {
+          decoder.decode(chunk);
+        } catch (e) {
+          if (fatalErr) throw fatalErr;
+          setDecoderErr(decoder, e);
+          break;
+        }
+        i++;
       }
 
-      const s = demuxed.samples[i];
-      const payload = await demuxed.readSample(i);
-      const chunk = new EncodedVideoChunk({
-        type: s.isKey ? 'key' : 'delta',
-        timestamp: s.timestampUs,
-        duration: s.durationUs > 0 ? s.durationUs : defaultFrameDurUs,
-        data: payload,
-      });
-      decoder.decode(chunk);
+      if (signal?.aborted) throw new DOMException('Transcode cancelled', 'AbortError');
+      if (fatalErr) throw fatalErr;
+      if (!decoderErr) {
+        try {
+          await decoder.flush();
+        } catch (e) {
+          if (fatalErr) throw fatalErr;
+          setDecoderErr(decoder, e);
+        }
+      }
+      if (signal?.aborted) throw new DOMException('Transcode cancelled', 'AbortError');
+      if (fatalErr) throw fatalErr;
+      if (!decoderErr) break;
+
+      const failedErr = decoderErr;
+      const minResumeIdx = Math.max(lastDecodedIdx + 1, gopStartIdx + 1);
+      const nextKey = findNextKeyframe(demuxed.samples, minResumeIdx, decodeEndIdx);
+      if (nextKey < 0) throw failedErr;
+
+      framesSkipped += countSamplesInRange(
+        demuxed.samples,
+        Math.max(decodeStartIdx, lastDecodedIdx + 1),
+        nextKey - 1,
+        trimStartUs,
+        trimEndUs,
+      );
+      try { if (decoder.state !== 'closed') decoder.close(); } catch { /* ignore */ }
+      decoderErr = null;
+      ptsToIdx.clear();
+      gopStartIdx = nextKey;
+      i = nextKey;
+      decoder = createDecoder();
     }
 
     if (signal?.aborted) throw new DOMException('Transcode cancelled', 'AbortError');
-    await decoder.flush();
-    if (fatalErr) throw fatalErr;
     await encoder.flush();
     if (fatalErr) throw fatalErr;
 
@@ -393,8 +468,6 @@ export async function transcodeDvr({
         totalFrames: Math.max(1, framesOut),
         percent: 99,
         fps: 0,
-        realtimeFactor: 0,
-        etaSec: 0,
         codecLabel: probed.label,
       });
     }
@@ -409,10 +482,11 @@ export async function transcodeDvr({
       codecFamily: probed.codecFamily,
       hardware: probed.hardware,
       framesEncoded: framesOut,
+      framesSkipped,
       elapsedMs: performance.now() - startMs,
     };
   } finally {
-    try { if (decoder.state !== 'closed') decoder.close(); } catch { /* ignore */ }
+    try { if (decoder && decoder.state !== 'closed') decoder.close(); } catch { /* ignore */ }
     try { if (encoder.state !== 'closed') encoder.close(); } catch { /* ignore */ }
     compositor.dispose();
   }

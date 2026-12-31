@@ -1,5 +1,6 @@
 // Parser and time-indexed lookup for Walksnail/msposd-compatible .osd binaries
 // written by mabur's OsdFileWriter (40-byte FC header + 2124-byte frames).
+import { isBlank } from './osd.js';
 
 export const OSD_HEADER_BYTES = 40;
 export const OSD_GRID_ROWS = 20;
@@ -30,11 +31,6 @@ function toBytes(input) {
   throw new TypeError('parseOsd expects an ArrayBuffer or Uint8Array');
 }
 
-function isOsdCellBlank(cell) {
-  const ch = cell & 0xff;
-  return ch === 0 || ch === 0x20;
-}
-
 // Detect the smallest standard grid bounding all non-blank cells so Betaflight HD
 // (50x18) or SD (30x16) OSDs scale naturally without empty right/bottom padding.
 export function detectOsdGrid(frames) {
@@ -48,7 +44,7 @@ export function detectOsdGrid(frames) {
     for (let r = 0; r < OSD_GRID_ROWS; r++) {
       const base = r * OSD_GRID_COLS;
       for (let c = 0; c < OSD_GRID_COLS; c++) {
-        if (!isOsdCellBlank(cells[base + c])) {
+        if (!isBlank(cells[base + c])) {
           if (r > maxRow) maxRow = r;
           if (c > maxCol) maxCol = c;
         }

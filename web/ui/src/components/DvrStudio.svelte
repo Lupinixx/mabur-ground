@@ -122,7 +122,6 @@
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const blob = await resp.blob();
       const bmp = await createImageBitmap(blob);
-      osdAtlas?.close?.();
       osdAtlas = bmp;
       drawCurrentFrame();
     } catch (e) {
@@ -420,11 +419,17 @@
 
   async function handleFiles(fileList) {
     if (exporting || !fileList || fileList.length === 0) return;
+    const videos = [];
+    const sidecars = [];
     for (const f of fileList) {
       const low = f.name.toLowerCase();
-      if (low.endsWith('.osd')) await loadOsdFile(f);
-      else if (low.endsWith('.srt')) await loadSrtFile(f);
-      else if (low.endsWith('.mp4') || low.endsWith('.m4v') || low.endsWith('.mov')) await loadVideoFile(f);
+      if (low.endsWith('.mp4') || low.endsWith('.m4v') || low.endsWith('.mov')) videos.push(f);
+      else if (low.endsWith('.osd') || low.endsWith('.srt')) sidecars.push(f);
+    }
+    for (const f of videos) await loadVideoFile(f);
+    for (const f of sidecars) {
+      if (f.name.toLowerCase().endsWith('.osd')) await loadOsdFile(f);
+      else await loadSrtFile(f);
     }
   }
 
@@ -485,7 +490,7 @@
   }
 
   async function startExport() {
-    if (!demuxed || exporting) return;
+    if (!demuxed || exporting || demuxLoading) return;
     exporting = true;
     exportError = '';
     exportSummary = '';
@@ -494,7 +499,7 @@
       exportDoneUrl = '';
     }
     if (playing) togglePlay();
-    exportProgress = { phase: 'starting', percent: 0, framesDone: 0, totalFrames: 0, fps: 0, realtimeFactor: 0, etaSec: 0 };
+    exportProgress = { phase: 'starting', percent: 0, framesDone: 0, totalFrames: 0, fps: 0 };
     exportAbort = new AbortController();
     const sourceVideoName = videoFile?.name || 'mabur_dvr';
 
@@ -523,7 +528,7 @@
       const scaleTag = res.upscaled ? '_1440p' : '';
       exportDoneName = `${stem}_render${ctTag}${scaleTag}.mp4`;
       exportDoneUrl = URL.createObjectURL(res.blob);
-      exportSummary = `${res.codecLabel} · ${res.outputWidth}×${res.outputHeight} · ${res.framesEncoded} frames · ${fmtBytes(res.byteLength)} in ${(res.elapsedMs / 1000).toFixed(1)}s`;
+      exportSummary = `${res.codecLabel} · ${res.outputWidth}×${res.outputHeight} · ${res.framesEncoded} frames${res.framesSkipped ? ` (${res.framesSkipped} skipped)` : ''} · ${fmtBytes(res.byteLength)} in ${(res.elapsedMs / 1000).toFixed(1)}s`;
       triggerDownload(exportDoneUrl, exportDoneName);
     } catch (e) {
       if (e?.name === 'AbortError') {
@@ -942,7 +947,7 @@
           <button
             type="button"
             class="btn btn-primary btn-block"
-            disabled={!videoReady || !probedCodec}
+            disabled={!videoReady || !probedCodec || demuxLoading}
             onclick={startExport}
           >
             Export {probedCodec ? probedCodec.codecFamily : 'MP4'}

@@ -148,18 +148,16 @@ function parseStsd(u8, box) {
     const subs = iterBoxes(u8, e.bodyStart + 78, e.bodyEnd);
     let description = null;
     let codec = null;
-    const isHevc = e.type === 'hvc1' || e.type === 'hev1';
-    const isAvc = e.type === 'avc1' || e.type === 'avc3';
-    if (isHevc) {
+    if (e.type === 'hvc1' || e.type === 'hev1') {
       const hvcC = findBox(subs, 'hvcC');
       if (hvcC) description = u8.slice(hvcC.bodyStart, hvcC.bodyEnd);
       codec = hevcCodecString(description, e.type);
-    } else if (isAvc) {
+    } else {
       const avcC = findBox(subs, 'avcC');
       if (avcC) description = u8.slice(avcC.bodyStart, avcC.bodyEnd);
       codec = avcCodecString(description, e.type);
     }
-    return { sampleType: e.type, width, height, description, codec, isHevc, isAvc };
+    return { width, height, description, codec };
   }
   return null;
 }
@@ -358,10 +356,7 @@ function parseMoov(u8) {
       width: entry.width || tkW,
       height: entry.height || tkH,
       codec: entry.codec,
-      sampleType: entry.sampleType,
       description: entry.description,
-      isHevc: entry.isHevc,
-      isAvc: entry.isAvc,
       trex: trexByTrack.get(trackId) || {
         defaultSampleDuration: 0,
         defaultSampleSize: 0,
@@ -521,6 +516,9 @@ export async function demuxMp4(input) {
     if (fragSamples.length > 0) samples = fragSamples;
   }
 
+  // Drop trailing samples whose payload was cut off (e.g. power loss mid-fragment).
+  samples = samples.filter((s) => s.offset >= 0 && s.size > 0 && s.offset + s.size <= src.size);
+
   if (samples.length === 0) {
     throw new Error('MP4 contains no video samples');
   }
@@ -553,9 +551,6 @@ export async function demuxMp4(input) {
     width: track.width,
     height: track.height,
     codec: track.codec,
-    sampleType: track.sampleType,
-    isHevc: track.isHevc,
-    isAvc: track.isAvc,
     description: track.description,
     timescale: track.timescale,
     fps,

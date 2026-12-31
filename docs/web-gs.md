@@ -1070,7 +1070,9 @@ of the web GS (or directly at `render.html`).
 
 - **Inputs**: Drop or select a `.mp4` (fragmented or standard container) with
   optional companion `.osd` and `.srt` files. Opening a new video clears any
-  loaded `.osd`/`.srt` whose base filename does not match.
+  loaded `.osd`/`.srt` whose base filename does not match (videos in a multi-file
+  drop load before sidecars). Trailing samples truncated by power loss are
+  dropped when demuxing.
 - **Preview & overlays**: Renders live with optional WebGL `colortrans`
   reversal, OSD font selection and grid override (`30×16`, `50×18`, `53×20`,
   `60×22`, where `60×22` maps the 53×20 stored cells onto a 60×22 canvas),
@@ -1080,13 +1082,18 @@ of the web GS (or directly at `render.html`).
 - **Trim & transcode**: Supports dual-handle timeline trimming, configurable
   target bitrate, optional 1440p upscale, and WebCodecs export preferring
   hardware H.265 with H.264 fallback. The decoder omits `hardwareAcceleration`
-  so software decoding works when hardware decode is unavailable. Queue
-  backpressure waits on codec `dequeue` events so exports keep moving in
-  background tabs, and `Mp4Muxer` writes length-prefixed samples verbatim into
-  chunked `Blob`s (4 MiB per chunk) to bound memory during long exports.
+  so software decoding works when hardware decode is unavailable. On a decoder
+  error from lost radio frames, export recreates the decoder at the next
+  keyframe and reports how many frames were skipped; it fails only if no
+  keyframe remains. `colortrans` export requires WebGL and fails with an error
+  if WebGL is unavailable. Queue backpressure waits on codec `dequeue` events
+  so exports keep moving in background tabs, and `Mp4Muxer` writes
+  length-prefixed samples verbatim into chunked `Blob`s (4 MiB per chunk) to
+  bound memory during long exports.
 - **Controls during export**: File drops, font switching, overlay/transcode
   controls, and timeline actions are disabled while an export runs; only
-  `Cancel Export` stays active.
+  `Cancel Export` stays active. `Export` is also disabled while a video is
+  still loading.
 - **Quest exclusion**: `web/ui/vite.config.js` builds `render.html` for web
   deployments only and omits it in `--mode quest` builds.
 - **Files**: `web/ui/render.html`, `web/ui/src/render_main.js`,

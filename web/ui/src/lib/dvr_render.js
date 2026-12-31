@@ -40,28 +40,36 @@ export class DvrCompositor {
     }
   }
 
-  drawVideo(ctx, width, height, videoSource, colortrans) {
+  drawVideo(ctx, width, height, videoSource, colortrans, strictColortrans = false) {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    if (colortrans && this._ensureGl(width, height)) {
-      let tempFrame = null;
-      try {
-        let frameArg = videoSource;
-        if (typeof VideoFrame !== 'undefined' && typeof videoSource?.displayWidth !== 'number') {
-          tempFrame = new VideoFrame(videoSource, { timestamp: 0 });
-          frameArg = tempFrame;
+    if (colortrans) {
+      if (!this._ensureGl(width, height)) {
+        if (strictColortrans) throw new Error('Color correction needs WebGL');
+      } else {
+        let tempFrame = null;
+        try {
+          let frameArg = videoSource;
+          if (typeof VideoFrame !== 'undefined' && typeof videoSource?.displayWidth !== 'number') {
+            tempFrame = new VideoFrame(videoSource, { timestamp: 0 });
+            frameArg = tempFrame;
+          }
+          if (typeof frameArg?.displayWidth === 'number') {
+            this.glCt.draw(frameArg);
+            // drawImage must execute synchronously after gl.drawArrays because
+            // ColorTransGl creates the WebGL context with preserveDrawingBuffer: false.
+            ctx.drawImage(this.glCanvas, 0, 0, width, height);
+            return;
+          }
+          if (strictColortrans) throw new Error('Color correction needs WebGL');
+        } catch (e) {
+          if (strictColortrans) {
+            throw new Error(`Color correction needs WebGL (${e?.message || e})`);
+          }
+          // Fall back to direct 2D draw if WebGL upload fails during preview.
+        } finally {
+          tempFrame?.close();
         }
-        if (typeof frameArg?.displayWidth === 'number') {
-          this.glCt.draw(frameArg);
-          // drawImage must execute synchronously after gl.drawArrays because
-          // ColorTransGl creates the WebGL context with preserveDrawingBuffer: false.
-          ctx.drawImage(this.glCanvas, 0, 0, width, height);
-          return;
-        }
-      } catch {
-        // Fall back to direct 2D draw if WebGL upload fails for this source.
-      } finally {
-        tempFrame?.close();
       }
     }
     ctx.drawImage(videoSource, 0, 0, width, height);
@@ -143,7 +151,7 @@ export class DvrCompositor {
 
   drawFrame(ctx, width, height, videoSource, opts = {}) {
     if (!videoSource || width <= 0 || height <= 0) return;
-    this.drawVideo(ctx, width, height, videoSource, !!opts.colortrans);
+    this.drawVideo(ctx, width, height, videoSource, !!opts.colortrans, !!opts.strictColortrans);
     if (opts.showOsd && opts.osdFrame && opts.osdAtlas) {
       this.drawOsd(ctx, width, height, opts.osdFrame, opts.osdAtlas, opts.osdGrid);
     }
